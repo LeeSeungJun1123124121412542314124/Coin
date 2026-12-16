@@ -101,3 +101,8 @@ ENTRY_B_MIN_ATR = 0.25      # 진입 B는 A에서 ATR 0.25배 이상
 ENTRY_A_WEIGHT = 0.3        # 진입 A 30%, B 70%
 TP_FALLBACK_R = 2           # 저항 후보가 없을 때 TP1 = 평균 진입가 + 2R
 MIN_RR = 1.0
+
+# ---- 진입 금액·손익 (스펙 8절) ----
+START_EQUITY = 10_000.0
+FEE_RATE = 0.0005           # 시장가 체결 금액의 0.05% (바이낸스 선물 VIP 0 taker)
+LIQ_STOP_MARGIN = 0.8       # 손절 폭이 청산 폭의 80% 안에 오도록 레버리지를 정한다
