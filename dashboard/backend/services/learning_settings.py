@@ -19,6 +19,8 @@ DEFAULTS = {
     "elliott": {"threshold_1h": 3.0, "threshold_4h": 5.0, "threshold_1d": 10.0,
                 "threshold_1w": 20.0, "threshold_1M": 30.0, "levels": [0.382, 0.5, 0.618, 1.0, 1.618]},
     "dca": {"symbol": "BTCUSDT"},
+    "autosim": {"enabled": False, "sizing_mode": "risk_fixed", "risk_pct": 1.0,
+                "leverage": 3, "margin_pct": 10, "max_leverage": 10},
     "indicators": {
         "ma": {"enabled": False, "type": "sma", "periods": [5, 20, 60, 120]},
         "bb": {"enabled": False, "period": 20, "stddev": 2.0},
@@ -78,6 +80,17 @@ def _validate_indicators(ind: dict) -> None:
         raise LearningError("indicators.macd.fast는 slow보다 작아야 합니다.")
 
 
+def _validate_autosim(a: dict) -> None:
+    if not isinstance(a["enabled"], bool):
+        raise LearningError("autosim.enabled은(는) 참/거짓이어야 합니다.")
+    if a["sizing_mode"] not in ("risk_fixed", "fixed_multiple"):
+        raise LearningError("autosim.sizing_mode은(는) risk_fixed 또는 fixed_multiple여야 합니다.")
+    _check_range("autosim.risk_pct", a["risk_pct"], 0.1, 5)
+    _check_int("autosim.leverage", a["leverage"], 1, 20)
+    _check_range("autosim.margin_pct", a["margin_pct"], 1, 50)
+    _check_int("autosim.max_leverage", a["max_leverage"], 1, 20)
+
+
 def _validate(s: dict) -> None:
     w, e, d = s["wyckoff"], s["elliott"], s["dca"]
     _check_range("wyckoff.n", w["n"], 5, 200)
@@ -93,6 +106,7 @@ def _validate(s: dict) -> None:
     if not isinstance(d["symbol"], str) or not d["symbol"]:
         raise LearningError("dca.symbol은 비어 있지 않은 문자열이어야 합니다.")
     _validate_indicators(s["indicators"])
+    _validate_autosim(s["autosim"])
 
 
 def get_settings() -> dict:
