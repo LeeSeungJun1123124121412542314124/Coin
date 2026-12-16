@@ -461,3 +461,102 @@ CREATE TABLE IF NOT EXISTS research_snapshot (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (date, key)
 );
+
+-- 학습 시뮬레이터(autosim): 실행 단위. live는 고정 1행, backtest는 실행마다 1행
+CREATE TABLE IF NOT EXISTS autosim_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL CHECK(kind IN ('live','backtest')),
+    params      TEXT,             -- JSON
+    status      TEXT NOT NULL DEFAULT 'running',
+    summary     TEXT,             -- JSON
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+-- 시뮬레이터 분석 (관점 점수·신호·계획은 JSON)
+CREATE TABLE IF NOT EXISTS autosim_analyses (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id          INTEGER NOT NULL REFERENCES autosim_runs(id),
+    symbol          TEXT NOT NULL,
+    interval        TEXT NOT NULL,
+    bar_open_time   INTEGER NOT NULL,
+    ruleset         TEXT NOT NULL,
+    scores          TEXT,         -- JSON {perspective: score}
+    signals         TEXT,         -- JSON {perspective: [{code, pts, text}]}
+    missing         TEXT,         -- JSON [항 이름]
+    wavg            REAL,
+    total           REAL,
+    side            TEXT CHECK(side IN ('LONG','SHORT','NEUTRAL')),
+    plan            TEXT,         -- JSON
+    skip_reason     TEXT,
+    created_at      TEXT NOT NULL,
+    UNIQUE (run_id, symbol, interval, bar_open_time)
+);
+
+-- 시뮬레이터 포지션 (state: 추적에 필요한 계획 가격·체결 수량·손절 기준 등 JSON)
+CREATE TABLE IF NOT EXISTS autosim_positions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id          INTEGER NOT NULL REFERENCES autosim_runs(id),
+    analysis_id     INTEGER NOT NULL UNIQUE REFERENCES autosim_analyses(id),
+    symbol          TEXT NOT NULL,
+    interval        TEXT NOT NULL,
+    side            TEXT NOT NULL CHECK(side IN ('LONG','SHORT')),
+    status          TEXT NOT NULL CHECK(status IN ('open','closed')),
+    verdict         TEXT,
+    detail          TEXT,
+    plan_qty        REAL,
+    leverage        INTEGER,
+    margin          REAL,
+    liq_price       REAL,
+    opened_at       INTEGER,      -- 진입 시각(ms)
+    closed_at       INTEGER,
+    last_bar_time   INTEGER,      -- 마지막으로 처리한 1시간봉 open_time
+    gross_pnl       REAL,
+    fees            REAL,
+    funding         REAL,
+    r_gross         REAL,
+    r_net           REAL,
+    flags           TEXT,         -- JSON [partial|ambiguous|funding_missing|size_capped]
+    state           TEXT          -- JSON
+);
+CREATE INDEX IF NOT EXISTS idx_autosim_positions_run ON autosim_positions(run_id, status);
+
+-- 시뮬레이터 체결·사건
+CREATE TABLE IF NOT EXISTS autosim_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    position_id INTEGER NOT NULL REFERENCES autosim_positions(id),
+    kind        TEXT NOT NULL,
+    ts          INTEGER NOT NULL,
+    price       REAL,
+    qty         REAL,
+    fee         REAL,
+    pnl         REAL,
+    UNIQUE (position_id, kind, ts)
+);
+
+-- 바이낸스 선물 1시간봉 거래량·체결 매수량 (체결 매수량 없음 = NULL)
+CREATE TABLE IF NOT EXISTS autosim_futures_1h (
+    symbol           TEXT NOT NULL,
+    open_time        INTEGER NOT NULL,
+    volume           REAL,
+    taker_buy_volume REAL,
+    PRIMARY KEY (symbol, open_time)
+);
+
+-- 미결제약정·유통량·상위 트레이더 롱숏 계좌 비율 (ts = 응답 timestamp 그대로)
+CREATE TABLE IF NOT EXISTS autosim_futures_stats (
+    symbol                TEXT NOT NULL,
+    ts                    INTEGER NOT NULL,
+    open_interest         REAL,
+    circ_supply           REAL,
+    top_long_short_ratio  REAL,
+    PRIMARY KEY (symbol, ts)
+);
+
+-- 펀딩비 이력
+CREATE TABLE IF NOT EXISTS autosim_funding (
+    symbol        TEXT NOT NULL,
+    funding_time  INTEGER NOT NULL,
+    rate          REAL NOT NULL,
+    PRIMARY KEY (symbol, funding_time)
+);
