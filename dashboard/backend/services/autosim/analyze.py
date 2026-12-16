@@ -37,11 +37,12 @@ def _htf_inputs(ltf_interval: str, candles: dict[str, list[dict]], t: int) -> di
 
 
 def analyze(interval: str, t: int, candles: dict[str, list[dict]], futures: dict, force_side: str | None = None,
-            ctx: dict | None = None) -> dict:
+            ctx: dict | None = None, ruleset: str = C.DEFAULT_RULESET) -> dict:
     """interval(1h·4h·1d) 봉이 t에 마감된 시점의 분석. force_side가 있으면 점수 없이 그 방향으로 계획만 만든다(기준선).
 
     candles: {"1h","4h","1d","1w"} 현물 봉(필요한 것만). futures: {"candles": 선물 1시간 행, "stats": 통계 행, "funding": 펀딩 행}.
     반환: interval, bar_open_time, t, ruleset, perspectives, scores, wavg, pull, total, side, plan, skip_reason.
+    ruleset: 매매 계획 규칙(1.0·1.1). 점수는 같고 계획만 다르다.
     ctx: 같은 (종목, 봉, t)의 분석을 여러 번 부를 때(과거 검증의 기준선) 봉 정리·가격 후보를 한 번만 계산하도록 호출하는 쪽이
     넘기는 빈 dict. 계산 결과는 입력이 같을 때만 재사용된다.
     계획을 못 만들면 skip_reason(insufficient_bars·no_stop·low_rr), 관망이면 plan·skip_reason 모두 None.
@@ -55,7 +56,7 @@ def analyze(interval: str, t: int, candles: dict[str, list[dict]], futures: dict
         htf = htf_with_forming(interval, _htf_inputs(interval, candles, t), t)[-C.HTF_BARS:] if enough else None
         ctx["inputs"] = (ltf, daily, htf)
     ltf, daily, htf = ctx["inputs"]
-    head = {"interval": interval, "bar_open_time": t - C.INTERVAL_MS[interval], "t": t, "ruleset": C.RULESET_VERSION}
+    head = {"interval": interval, "bar_open_time": t - C.INTERVAL_MS[interval], "t": t, "ruleset": ruleset}
     if htf is None:
         return {**head, "perspectives": None, "scores": None, "wavg": None, "pull": None, "total": None,
                 "side": None, "plan": None, "skip_reason": "insufficient_bars"}
@@ -81,5 +82,5 @@ def analyze(interval: str, t: int, candles: dict[str, list[dict]], futures: dict
     if combined["side"] != "NEUTRAL":
         if "plan_inputs" not in ctx:
             ctx["plan_inputs"] = (atr(ltf, C.ATR_N), price_levels(htf, ltf))
-        plan, skip = build_plan(combined["side"], ltf[-1]["close"], *ctx["plan_inputs"])
+        plan, skip = build_plan(combined["side"], ltf[-1]["close"], *ctx["plan_inputs"], ruleset)
     return {**head, "perspectives": perspectives, "scores": scores, **combined, "plan": plan, "skip_reason": skip}

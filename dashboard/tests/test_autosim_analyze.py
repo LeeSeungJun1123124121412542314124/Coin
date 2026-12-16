@@ -59,7 +59,7 @@ def test_analysis_has_scores_total_side_and_is_deterministic(interval):
     t = _t(interval, 5)
     a = analyze(interval, t, candles, fut)
     assert a == analyze(interval, t, candles, fut)
-    assert a["ruleset"] == C.RULESET_VERSION and a["interval"] == interval
+    assert a["ruleset"] == C.DEFAULT_RULESET and a["interval"] == interval
     assert a["bar_open_time"] == t - C.INTERVAL_MS[interval]
     assert set(a["perspectives"]) == {"htf_ltf", "onchain", "vpa", "ict", "wyckoff", "safety"}
     assert a["scores"] == {k: v["score"] for k, v in a["perspectives"].items()}

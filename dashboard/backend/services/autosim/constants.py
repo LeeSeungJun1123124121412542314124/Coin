@@ -1,8 +1,9 @@
-"""시뮬레이터 규칙 상수. 값을 바꾸면 RULESET_VERSION을 올린다 (스펙 부록 A)."""
+"""시뮬레이터 규칙 상수. 점수·계획 값을 바꾸면 새 ruleset 버전을 만든다 (스펙 부록 A)."""
 
 from __future__ import annotations
 
-RULESET_VERSION = "1.0"
+RULESETS = ("1.0", "1.1")   # 자동 실행은 둘을 나란히 돌린다 (스펙 9절, 6-1절)
+DEFAULT_RULESET = "1.0"
 
 HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
@@ -101,6 +102,7 @@ ENTRY_B_MIN_ATR = 0.25      # 진입 B는 A에서 ATR 0.25배 이상
 ENTRY_A_WEIGHT = 0.3        # 진입 A 30%, B 70%
 TP_FALLBACK_R = 2           # 저항 후보가 없을 때 TP1 = 평균 진입가 + 2R
 MIN_RR = 1.0
+RISK_FREE_MIN_R = 0.5       # 규칙 1.1: 본절 전환가는 A에서 0.5R 이상 (스펙 6-1절, 결과를 보기 전에 정한 값)
 
 # ---- 진입 금액·손익 (스펙 8절) ----
 START_EQUITY = 10_000.0

@@ -205,3 +205,95 @@ def test_plan_price_order_holds_for_random_candidates():
             chain = [sign * v for v in chain]
             assert all(a < b for a, b in zip(chain, chain[1:])), (side, plan)
     assert made > 2000
+
+
+# ---------------------------------------------------------------- 규칙 1.1 (스펙 6-1절)
+
+def _mirror(price, levels):
+    return [{**x, "price": 2 * price - x["price"], "kind": "resistance" if x["kind"] == "support" else "support"} for x in levels]
+
+
+def test_ruleset_1_0_is_the_default_and_unknown_is_rejected():
+    for seed in range(300):
+        rnd = random.Random(seed)
+        price, atr = rnd.uniform(1, 1000), rnd.uniform(0.001, 0.03) * 100
+        levels = _random_levels(rnd, price)
+        assert build_plan("LONG", price, atr, levels, "1.0") == build_plan("LONG", price, atr, levels)
+    with pytest.raises(ValueError):
+        build_plan("LONG", 100.0, 2.0, LONG_LEVELS, "9.9")
+
+
+def test_ruleset_1_1_by_hand():
+    # 1.0과 같은 후보: 손절 97, B 99, 평균 99.3, 1R 2.3. 1.1은 TP1을 A(100)에서 1R(2.3) 이상으로 잡아 102.3 이상 → 105
+    plan, skip = build_plan("LONG", 100.0, 2.0, LONG_LEVELS, "1.1")
+    assert skip is None
+    assert plan["stop"] == 97 and plan["entry_b"] == 99 and plan["avg_entry"] == pytest.approx(99.3)
+    assert plan["tp1"] == 105 and plan["tp2"] is None
+    # 본절 전환가: A와 TP1 사이 저항 중 A에서 0.5R(1.15) 이상 → 101(1.0)은 가깝고 102(2.0)가 처음 통과
+    assert plan["risk_free"] == 102
+    assert plan["rr"] == pytest.approx((105 - 99.3) / 2.3)
+
+
+def test_ruleset_1_1_risk_free_fallback_is_midpoint_of_a_and_tp1():
+    plan, _ = build_plan("LONG", 100.0, 2.0, _lv(support=[97], resistance=[101]), "1.1")  # 저항 101은 0.5R(1.5)보다 가깝다
+    assert plan["tp1"] == 106.0 and plan["risk_free"] == pytest.approx(103.0)
+    # 후보가 TP1 자리(A에서 정확히 1R)에 있으면 TP1이 되고, 본절 전환가 후보는 엄격히 TP1 아래여야 해서 중간값이 쓰인다
+    plan, _ = build_plan("LONG", 100.0, 2.0, _lv(support=[97], resistance=[103]), "1.1")
+    assert plan["tp1"] == 103 and plan["risk_free"] == pytest.approx(101.5)
+
+
+def test_ruleset_1_1_threshold_is_inclusive():
+    # A=100, 1R=3 → 0.5R=1.5: 정확히 101.5이면 통과
+    plan, _ = build_plan("LONG", 100.0, 2.0, _lv(support=[97], resistance=[101.5]), "1.1")
+    assert plan["risk_free"] == 101.5
+    plan, _ = build_plan("LONG", 100.0, 2.0, _lv(support=[97], resistance=[101.4]), "1.1")
+    assert plan["risk_free"] == pytest.approx(103.0)
+
+
+def test_ruleset_1_1_short_is_mirror_of_long():
+    long_plan, _ = build_plan("LONG", 100.0, 2.0, LONG_LEVELS, "1.1")
+    short_plan, skip = build_plan("SHORT", 100.0, 2.0, _mirror(100.0, LONG_LEVELS), "1.1")
+    assert skip is None
+    for key in ("entry_a", "entry_b", "avg_entry", "stop", "tp1", "tp2", "risk_free"):
+        if long_plan[key] is None:
+            assert short_plan[key] is None
+        else:
+            assert short_plan[key] == pytest.approx(200 - long_plan[key])
+
+
+def test_ruleset_1_1_only_changes_tp1_risk_free_and_what_follows():
+    rnd = random.Random(11)
+    for _ in range(500):
+        price = rnd.uniform(1, 100_000)
+        levels = _random_levels(rnd, price)
+        old, _ = build_plan("LONG", price, price * 0.01, levels, "1.0")
+        new, _ = build_plan("LONG", price, price * 0.01, levels, "1.1")
+        assert (old is None) == (new is None)
+        if old is None:
+            continue
+        for key in ("side", "atr", "entry_a", "entry_b", "weight_a", "weight_b", "avg_entry", "stop", "risk"):
+            assert new[key] == old[key]
+
+
+def test_ruleset_1_1_distances_and_order_hold_for_random_candidates():
+    rnd = random.Random(20261216)
+    made = 0
+    for _ in range(4000):
+        price = rnd.uniform(1, 100_000)
+        atr = price * rnd.uniform(0.0005, 0.03)
+        levels = _random_levels(rnd, price)
+        for side in ("LONG", "SHORT"):
+            plan, _ = build_plan(side, price, atr, levels if side == "LONG" else _mirror(price, levels), "1.1")
+            if plan is None:
+                continue
+            made += 1
+            sign = 1 if side == "LONG" else -1
+            tol = 1e-9 * price
+            r = plan["risk"]
+            a, rf, tp1, stop = (sign * plan[k] for k in ("entry_a", "risk_free", "tp1", "stop"))
+            b = a if plan["entry_b"] is None else sign * plan["entry_b"]
+            tp2 = None if plan["tp2"] is None else sign * plan["tp2"]
+            assert stop < b <= a < rf < tp1 and (tp2 is None or tp1 < tp2), (side, plan)
+            assert (rf - a) >= 0.5 * r - tol, (side, plan)
+            assert (tp1 - a) >= 1.0 * r - tol, (side, plan)
+    assert made > 2000
