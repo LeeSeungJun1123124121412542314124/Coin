@@ -141,3 +141,12 @@
 - `GET /learning/account`에 `usd_krw` 추가(주문 화면 원화 환산에 사용). 일지 금액 열·복기 기준일(UTC)·저가 종목 차트 정밀도(0.001 미만 8자리) 표기 정리
 - 범위 밖(보고만): `main.py` SPA catch-all이 정의되지 않은 `GET /api/*`에 HTML 200을 돌려주는 기존 동작
 - 검증: `pytest crypto-volatility-bot/tests dashboard/tests` 747 passed, `ruff check` 통과, `npm test`·`npm run build` 통과, `npm run lint`는 학습 탭 밖 기존 6 errors·1 warning 그대로
+
+## 8. 시뮬레이터 하위 탭 추가 (2026-12-16)
+기록 카드의 하위 탭에 "시뮬레이터"가 더해졌다. 규칙으로 자동 모의매매하고 성적을 쌓아 보는 장치이며, 설계는 `learning-autosim-phase1-spec-2026-12-10.md`, 실제 데이터 검증은 `learning-autosim-backtest-2026-12-16.md`에 있다. 기본은 꺼짐이고 사용자가 화면에서 켠다.
+
+- **테이블**(`db/schema.sql`, 접두어 `autosim_`): `autosim_runs`(실행 단위, 자동 실행은 규칙 1.0·1.1마다 1행), `autosim_analyses`, `autosim_positions`, `autosim_events`, `autosim_futures_1h`, `autosim_futures_stats`, `autosim_funding`
+- **잡**(새 스케줄 없음): `collect_learning_daily`·`collect_learning_4h`·`collect_learning_1h`·`retry_learning_daily`의 끝에서 `run_autosim`을 스레드로 부른다. 같은 때 여러 잡이 부르면 건너뛰지 않고 앞의 실행이 끝난 뒤 이어서 돈다. 꺼져 있으면 아무 기록도 남기지 않고, 켜져 있으면 `learning_collection_runs`의 소스 `autosim`에 ok / skipped(수집 자료 대기) / failed(엔진 예외, 사유 포함)로 남는다. 엔진 예외는 수집 결과 기록을 막지 않는다. 선물·펀딩 수집(`binance-futures-1h`·`binance-futures-stats`·`binance-funding`)은 켜짐과 무관하게 `collect_learning_1h`가 한다
+- **API**(`api/autosim_routes.py`, 기존 학습 라우터 아래, 같은 Bearer 인증, 접두어 `/api/learning/autosim`): `GET /status`, `/analyses`, `/positions`, `/positions/{id}`, `/stats`, `/comparison`, `POST /backtests`(202), `GET /backtests`, `/backtests/{id}`. 규칙은 `ruleset` 매개변수(기본 1.0), 잘못된 값 400, 없는 id 404, 과거 검증 진행 중 409. 설정은 기존 `GET`·`PUT /api/learning/settings`의 `autosim` 항목
+- **화면**(`components/learning/Simulator*.tsx`, 표시용 순수 함수는 `simulatorView.ts`, 테스트 `tests/simulatorView.test.ts`): 현황(상태·켜기/끄기·규칙 1.0/1.1 전환·비교 줄·포지션 표와 상세·최근 분석), 통계, 과거 검증(실행·진행·결과·지난 실행), 설정(진입 금액 방식). 판정·건너뜀 사유·플래그·관점은 한국어로 표시한다
+- **규칙 비교**(`services/autosim/stats.py`의 `compare_rulesets`): 첫 분석 시작 뒤 8주, 두 규칙 모두 닫힌 거래 100건이 되기 전에는 차이와 구간을 내지 않고 남은 양만 보인다. 채우면 평균 R(비용 후) 차이(1.1 − 1.0)와 주 단위 부트스트랩 95% 구간(시드 고정)을 낸다
