@@ -289,8 +289,9 @@ def indicator_warmup(cfg: dict) -> int:
 
 def atr(candles: list[dict], n: int) -> float:
     """마지막 봉 기준 ATR: 최근 n개 True Range의 단순 평균(봉이 n개보다 적으면 있는 만큼)."""
-    tr = [candles[0]["high"] - candles[0]["low"]]
-    for prev, cur in zip(candles, candles[1:]):
+    start = max(0, len(candles) - n - 1)  # 앞쪽 봉의 TR은 평균에 들어가지 않으므로 계산하지 않는다
+    tr = [candles[0]["high"] - candles[0]["low"]] if start == 0 else []
+    for prev, cur in zip(candles[start:], candles[start + 1:]):
         tr.append(max(cur["high"] - cur["low"], abs(cur["high"] - prev["close"]), abs(cur["low"] - prev["close"])))
     win = tr[-n:]
     return sum(win) / len(win)
@@ -303,11 +304,13 @@ def swing_points(candles: list[dict], k: int, kind: str) -> list[tuple[int, floa
     오른쪽 k봉이 목록 안에 있어야 하므로 마지막 k봉은 스윙이 될 수 없다(확정 전).
     """
     key = "high" if kind == "high" else "low"
+    vals = [c[key] for c in candles]
     out = []
-    for i in range(k, len(candles) - k):
-        v = candles[i][key]
-        left = [candles[j][key] for j in range(i - k, i)]
-        right = [candles[j][key] for j in range(i + 1, i + k + 1)]
-        if (kind == "high" and v > max(left) and v >= max(right)) or (kind == "low" and v < min(left) and v <= min(right)):
+    for i in range(k, len(vals) - k):
+        v = vals[i]
+        if kind == "high":
+            if v > max(vals[i - k:i]) and v >= max(vals[i + 1:i + k + 1]):
+                out.append((i, v))
+        elif v < min(vals[i - k:i]) and v <= min(vals[i + 1:i + k + 1]):
             out.append((i, v))
     return out

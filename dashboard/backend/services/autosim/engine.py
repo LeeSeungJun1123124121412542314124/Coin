@@ -177,11 +177,13 @@ def _analysis_row(res: dict, symbol: str, plan: dict | None, skip: str | None) -
 
 
 def process_hour(t: int, datas: dict[str, SymbolData], symbols: list[str], book: Book, settings: dict,
-                 analyze_after: dict[str, int], force_side: str | None = None) -> tuple[list, list]:
+                 analyze_after: dict[str, int], force_side: str | None = None,
+                 shared: dict | None = None) -> tuple[list, list]:
     """시각 t 하나를 처리해 장부를 갱신하고 변경 목록을 돌려준다.
 
     symbols: 이 T에 분석할 종목(자료가 모인 것). 추적은 열린 포지션 전부(그 종목의 1시간봉이 있으면).
     analyze_after: 봉별로 T가 이 값보다 클 때만 분석. force_side: 점수 대신 방향 고정(기준선).
+    shared: 같은 T에 설정만 다른 반복(과거 검증의 세 가지)이 분석 계산을 나눠 쓰게 하는, T마다 새로 만든 dict.
     반환: (새 분석 [(분석 행, 새 포지션 rec 또는 None, 사건)], 갱신 [(rec, 새 사건)]).
     """
     updates: list[tuple[dict, list[dict]]] = []
@@ -208,7 +210,8 @@ def process_hour(t: int, datas: dict[str, SymbolData], symbols: list[str], book:
             if t % span or t <= analyze_after[interval]:
                 continue
             candles, futures = _as_of(d, t)
-            res = analyze(interval, t, candles, futures, force_side)
+            ctx = None if shared is None else shared.setdefault((symbol, interval), {})
+            res = analyze(interval, t, candles, futures, force_side, ctx)
             plan, skip, rec, events = res["plan"], res["skip_reason"], None, []
             if plan is not None:
                 if book.has_open(symbol, interval):

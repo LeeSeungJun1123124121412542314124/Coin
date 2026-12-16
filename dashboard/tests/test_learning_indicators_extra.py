@@ -174,3 +174,30 @@ def test_swing_points_low_is_symmetric():
     lows = [9, 8, 7, 1, 7, 8, 9]
     bars = [_c(l + 1, l, l) for l in lows]
     assert li.swing_points(bars, 3, "low") == [(3, 1)]
+
+
+def test_swing_points_and_atr_match_straightforward_reference():
+    """속도를 위해 고친 swing_points·atr가 원래의 단순 구현과 같은 값을 낸다."""
+    import random
+
+    from dashboard.backend.services.learning_indicators import atr, swing_points
+    rnd = random.Random(3)
+    for n in (1, 5, 14, 15, 16, 60, 300):
+        bars = []
+        for _ in range(n):
+            lo = rnd.choice([1.0, 2.0, 3.0]) + rnd.random() * (rnd.random() < 0.5)
+            bars.append({"high": lo + rnd.random() * 2, "low": lo, "close": lo + rnd.random()})
+        for k in (2, 5):
+            for kind in ("high", "low"):
+                key = kind
+                ref = []
+                for i in range(k, len(bars) - k):
+                    v = bars[i][key]
+                    left = [bars[j][key] for j in range(i - k, i)]
+                    right = [bars[j][key] for j in range(i + 1, i + k + 1)]
+                    if (kind == "high" and v > max(left) and v >= max(right)) or (kind == "low" and v < min(left) and v <= min(right)):
+                        ref.append((i, v))
+                assert swing_points(bars, k, kind) == ref
+        tr = [bars[0]["high"] - bars[0]["low"]] + [
+            max(c["high"] - c["low"], abs(c["high"] - p["close"]), abs(c["low"] - p["close"])) for p, c in zip(bars, bars[1:])]
+        assert atr(bars, 14) == sum(tr[-14:]) / len(tr[-14:])
