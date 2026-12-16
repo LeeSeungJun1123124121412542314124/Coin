@@ -216,7 +216,7 @@ def list_backtests(limit: int = 20):
         params = run["params"]
         stats = (run["summary"] or {}).get("stats")
         items.append({"run_id": run["id"], "status": _backtest_status_label(run), "created_at": run["created_at"],
-                      "symbols": params.get("symbols"), "ruleset": params.get("ruleset"),
+                      "symbols": params.get("symbols"), "ruleset": params.get("ruleset", C.DEFAULT_RULESET),
                       "intervals": list((params.get("ranges") or {})), "progress": backtest._progress.get(run["id"]),
                       "overall": None if stats is None else stats["overall"]})
     return {"items": items}

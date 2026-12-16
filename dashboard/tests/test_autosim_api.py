@@ -281,3 +281,8 @@ def test_interrupted_backtest_is_shown_as_stopped(fresh):
 def test_backtest_detail_404_for_missing_and_live_runs(client):
     assert client.get(BASE + "/backtests/987654").status_code == 404
     assert client.get(f"{BASE}/backtests/{_live('1.0')}").status_code == 404
+
+
+def test_backtest_list_shows_default_ruleset_for_runs_saved_before_rulesets(fresh):
+    store.create_run("backtest", {"variant": "signal", "symbols": ["AAAUSDT"]})  # ruleset 키가 없던 시절의 실행
+    assert fresh.get(BASE + "/backtests").json()["items"][0]["ruleset"] == "1.0"
