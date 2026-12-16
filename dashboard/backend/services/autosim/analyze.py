@@ -36,8 +36,8 @@ def _htf_inputs(ltf_interval: str, candles: dict[str, list[dict]], t: int) -> di
     return inputs
 
 
-def analyze(interval: str, t: int, candles: dict[str, list[dict]], futures: dict) -> dict:
-    """interval(1h·4h·1d) 봉이 t에 마감된 시점의 분석.
+def analyze(interval: str, t: int, candles: dict[str, list[dict]], futures: dict, force_side: str | None = None) -> dict:
+    """interval(1h·4h·1d) 봉이 t에 마감된 시점의 분석. force_side가 있으면 점수 없이 그 방향으로 계획만 만든다(기준선).
 
     candles: {"1h","4h","1d","1w"} 현물 봉(필요한 것만). futures: {"candles": 선물 1시간 행, "stats": 통계 행, "funding": 펀딩 행}.
     반환: interval, bar_open_time, t, ruleset, perspectives, scores, wavg, pull, total, side, plan, skip_reason.
@@ -51,19 +51,23 @@ def analyze(interval: str, t: int, candles: dict[str, list[dict]], futures: dict
                 "side": None, "plan": None, "skip_reason": "insufficient_bars"}
 
     htf = htf_with_forming(interval, _htf_inputs(interval, candles, t), t)[-C.HTF_BARS:]
-    fut = ltf_futures(interval, t, futures["candles"], futures["stats"], futures["funding"], FUTURES_BARS)
-    hourly = _closed(candles["1h"], "1h", t, HOURS_TODAY)
-    perspectives = {
-        "htf_ltf": P.score_htf_ltf(htf, ltf),
-        "onchain": P.score_onchain([b["close"] for b in ltf[-FUTURES_BARS:]], fut["delta"], fut["open_interest"],
-                                   fut["long_short"], fut["funding"]),
-        "vpa": P.score_vpa(ltf),
-        "ict": P.score_ict(htf, ltf),
-        "wyckoff": P.score_wyckoff(ltf),
-        "safety": P.score_safety(daily, hourly, fut["circ_supply"]),
-    }
-    scores = {k: v["score"] for k, v in perspectives.items()}
-    combined = combine(scores)
+    if force_side is not None:
+        perspectives = scores = None
+        combined = {"wavg": None, "pull": None, "total": None, "side": force_side}
+    else:
+        fut = ltf_futures(interval, t, futures["candles"], futures["stats"], futures["funding"], FUTURES_BARS)
+        hourly = _closed(candles["1h"], "1h", t, HOURS_TODAY)
+        perspectives = {
+            "htf_ltf": P.score_htf_ltf(htf, ltf),
+            "onchain": P.score_onchain([b["close"] for b in ltf[-FUTURES_BARS:]], fut["delta"], fut["open_interest"],
+                                       fut["long_short"], fut["funding"]),
+            "vpa": P.score_vpa(ltf),
+            "ict": P.score_ict(htf, ltf),
+            "wyckoff": P.score_wyckoff(ltf),
+            "safety": P.score_safety(daily, hourly, fut["circ_supply"]),
+        }
+        scores = {k: v["score"] for k, v in perspectives.items()}
+        combined = combine(scores)
     plan, skip = None, None
     if combined["side"] != "NEUTRAL":
         plan, skip = build_plan(combined["side"], ltf[-1]["close"], atr(ltf, C.ATR_N), price_levels(htf, ltf))

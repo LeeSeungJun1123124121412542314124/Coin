@@ -120,3 +120,16 @@ def test_missing_futures_data_is_reported_not_fatal():
     a = analyze("1h", _t("1h", 2), candles, {"candles": [], "stats": [], "funding": []})
     assert {"zcf20", "zoi20", "c_x_o", "fr", "lsr_c20"} <= set(a["perspectives"]["onchain"]["missing"])
     assert a["perspectives"]["safety"]["missing"] == ["mcap"]
+
+
+@pytest.mark.parametrize("side", ["LONG", "SHORT"])
+def test_force_side_builds_plan_without_scores(side):
+    candles, fut = MARKET
+    t = _t("1h", 5)
+    a = analyze("1h", t, candles, fut, force_side=side)
+    assert a["perspectives"] is None and a["scores"] is None and a["total"] is None and a["side"] == side
+    assert a["plan"] is None or a["plan"]["side"] == side
+    # 점수 분석과 같은 계획 함수·가격 후보를 쓴다: 같은 방향이면 계획이 같다
+    scored = analyze("1h", t, candles, fut)
+    if scored["side"] == side:
+        assert scored["plan"] == a["plan"]

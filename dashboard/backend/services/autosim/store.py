@@ -83,6 +83,18 @@ def list_runs(kind: str | None = None) -> list[dict]:
         return _rows(conn.execute(sql + " ORDER BY id DESC", args))
 
 
+def _patch_params(conn, run_id: int, patch: dict) -> None:
+    raw = conn.execute("SELECT params FROM autosim_runs WHERE id=?", (run_id,)).fetchone()[0]
+    params = {**(json.loads(raw) if raw else {}), **patch}
+    conn.execute("UPDATE autosim_runs SET params=?, updated_at=? WHERE id=?", (json.dumps(params), _now(), run_id))
+
+
+def patch_run_params(run_id: int, patch: dict) -> None:
+    """실행 단위 params(JSON)에 patch를 병합한다."""
+    with get_db() as conn:
+        _patch_params(conn, run_id, patch)
+
+
 def update_run(run_id: int, status: str | None = None, summary: dict | None = None) -> None:
     sets, args = ["updated_at=?"], [_now()]
     if status is not None:
@@ -105,34 +117,38 @@ def _insert_events(conn, position_id: int, events: list[dict]) -> None:
     )
 
 
+def _save_analysis(conn, analysis: dict, position: dict | None, events: list[dict]) -> dict:
+    cur = conn.execute(
+        f"INSERT OR IGNORE INTO autosim_analyses (run_id, created_at, {', '.join(_ANALYSIS_COLS)}) "
+        f"VALUES (?, ?, {', '.join('?' * len(_ANALYSIS_COLS))})",
+        (analysis["run_id"], _now(), *(_enc(c, analysis.get(c)) for c in _ANALYSIS_COLS)),
+    )
+    if cur.rowcount == 0:
+        row = conn.execute(
+            "SELECT id FROM autosim_analyses WHERE run_id=? AND symbol=? AND interval=? AND bar_open_time=?",
+            (analysis["run_id"], analysis["symbol"], analysis["interval"], analysis["bar_open_time"]),
+        ).fetchone()
+        pos = conn.execute("SELECT id FROM autosim_positions WHERE analysis_id=?", (row[0],)).fetchone()
+        return {"analysis_id": row[0], "position_id": pos[0] if pos else None, "created": False}
+    analysis_id = cur.lastrowid
+    position_id = None
+    if position is not None:
+        cols = [c for c in _POSITION_COLS if c in position]
+        pcur = conn.execute(
+            f"INSERT INTO autosim_positions (run_id, analysis_id, {', '.join(cols)}) "
+            f"VALUES (?, ?, {', '.join('?' * len(cols))})",
+            (analysis["run_id"], analysis_id, *(_enc(c, position[c]) for c in cols)),
+        )
+        position_id = pcur.lastrowid
+        _insert_events(conn, position_id, events)
+    return {"analysis_id": analysis_id, "position_id": position_id, "created": True}
+
+
 def save_analysis(analysis: dict, position: dict | None, events: list[dict]) -> dict:
     """분석(+포지션+진입 사건)을 한 트랜잭션으로 저장. (run, 종목, 봉, 봉 시각)이 이미 있으면 아무것도 쓰지 않고
     기존 id와 created=False를 돌려준다."""
     with get_db() as conn:
-        cur = conn.execute(
-            f"INSERT OR IGNORE INTO autosim_analyses (run_id, created_at, {', '.join(_ANALYSIS_COLS)}) "
-            f"VALUES (?, ?, {', '.join('?' * len(_ANALYSIS_COLS))})",
-            (analysis["run_id"], _now(), *(_enc(c, analysis.get(c)) for c in _ANALYSIS_COLS)),
-        )
-        if cur.rowcount == 0:
-            row = conn.execute(
-                "SELECT id FROM autosim_analyses WHERE run_id=? AND symbol=? AND interval=? AND bar_open_time=?",
-                (analysis["run_id"], analysis["symbol"], analysis["interval"], analysis["bar_open_time"]),
-            ).fetchone()
-            pos = conn.execute("SELECT id FROM autosim_positions WHERE analysis_id=?", (row[0],)).fetchone()
-            return {"analysis_id": row[0], "position_id": pos[0] if pos else None, "created": False}
-        analysis_id = cur.lastrowid
-        position_id = None
-        if position is not None:
-            cols = [c for c in _POSITION_COLS if c in position]
-            pcur = conn.execute(
-                f"INSERT INTO autosim_positions (run_id, analysis_id, {', '.join(cols)}) "
-                f"VALUES (?, ?, {', '.join('?' * len(cols))})",
-                (analysis["run_id"], analysis_id, *(_enc(c, position[c]) for c in cols)),
-            )
-            position_id = pcur.lastrowid
-            _insert_events(conn, position_id, events)
-        return {"analysis_id": analysis_id, "position_id": position_id, "created": True}
+        return _save_analysis(conn, analysis, position, events)
 
 
 def get_analysis(run_id: int, symbol: str, interval: str, bar_open_time: int) -> dict | None:
@@ -169,16 +185,55 @@ def list_analyses(run_id: int | None = None, symbol: str | None = None,
         return _rows(conn.execute(sql + " ORDER BY bar_open_time DESC, id DESC LIMIT ?", (*args, limit)))
 
 
+def _update_position(conn, position_id: int, fields: dict, events: list[dict] | None) -> None:
+    cols = [c for c in _POSITION_COLS if c in fields]
+    if cols:
+        conn.execute(
+            f"UPDATE autosim_positions SET {', '.join(c + '=?' for c in cols)} WHERE id=?",
+            (*(_enc(c, fields[c]) for c in cols), position_id),
+        )
+    _insert_events(conn, position_id, events or [])
+
+
 def update_position(position_id: int, fields: dict, events: list[dict] | None = None) -> None:
     """포지션 필드 갱신과 새 사건 저장을 한 트랜잭션으로. 같은 (종류, 시각) 사건은 한 번만 들어간다."""
-    cols = [c for c in _POSITION_COLS if c in fields]
     with get_db() as conn:
-        if cols:
-            conn.execute(
-                f"UPDATE autosim_positions SET {', '.join(c + '=?' for c in cols)} WHERE id=?",
-                (*(_enc(c, fields[c]) for c in cols), position_id),
-            )
-        _insert_events(conn, position_id, events or [])
+        _update_position(conn, position_id, fields, events)
+
+
+def commit_hour(run_id: int, t: int, analyses: list[tuple[dict, dict | None, list[dict]]],
+                updates: list[tuple[int, dict, list[dict]]]) -> list[int | None] | None:
+    """시각 t에서 일어난 모든 변경(포지션 갱신, 새 분석·포지션·사건)과 처리한 시각 `clock`을 한 트랜잭션으로 저장.
+
+    analyses: [(분석, 포지션 또는 None, 사건)], updates: [(포지션 id, 필드, 사건)]. 새 포지션 id 목록을 analyses 순서로
+    돌려준다. 이미 t 이후까지 처리돼 있으면(다른 프로세스가 먼저 처리) 아무것도 쓰지 않고 None.
+    """
+    with get_db() as conn:
+        raw = conn.execute("SELECT params FROM autosim_runs WHERE id=?", (run_id,)).fetchone()[0]
+        clock = (json.loads(raw) if raw else {}).get("clock")
+        if clock is not None and clock >= t:
+            return None
+        for position_id, fields, events in updates:
+            _update_position(conn, position_id, fields, events)
+        ids = [_save_analysis(conn, a, p, e)["position_id"] for a, p, e in analyses]
+        _patch_params(conn, run_id, {"clock": t})
+        return ids
+
+
+def save_run_results(run_id: int, items: list[tuple[dict, dict, list[dict]]]) -> None:
+    """과거 검증 결과 한 번에 저장: [(분석, 포지션, 사건)]을 한 트랜잭션으로. 분석에 run_id는 여기서 채운다."""
+    with get_db() as conn:
+        for analysis, position, events in items:
+            _save_analysis(conn, {**analysis, "run_id": run_id}, position, events)
+
+
+def realized_pnls(run_id: int) -> list[float]:
+    """닫힌 포지션의 순손익(수수료·펀딩 반영)을 닫힌 순서(시각, id)대로."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT gross_pnl, fees, funding FROM autosim_positions WHERE run_id=? AND status='closed' "
+            "ORDER BY closed_at, id", (run_id,)).fetchall()
+    return [g - f + fu for g, f, fu in rows]
 
 
 def get_position(position_id: int) -> dict | None:
