@@ -9,19 +9,21 @@ import { JournalPanel } from '../learning/JournalPanel'
 import { LearningChart } from '../learning/LearningChart'
 import { PerformancePanel } from '../learning/PerformancePanel'
 import { ReviewPanel } from '../learning/ReviewPanel'
+import { Simulator } from '../learning/Simulator'
 import { TradePanel } from '../learning/TradePanel'
 import {
   DIM, MUTED, buttonStyle, errorStyle, errorText, inputStyle, noteStyle, titleStyle, useLoader,
 } from '../learning/learningShared.ts'
 
 // 차트·모의 주문은 항상 위에 보이고, 아래 기록 카드의 탭만 바뀐다
-type SubTab = 'journal' | 'review' | 'performance' | 'backtest'
+type SubTab = 'journal' | 'review' | 'performance' | 'backtest' | 'simulator'
 
 const SUB_TABS: [SubTab, string][] = [
   ['journal', '매매 일지'],
   ['review', '복기'],
   ['performance', '성과'],
   ['backtest', '백테스트'],
+  ['simulator', '시뮬레이터'],
 ]
 
 const STATUS_LABELS: Record<string, { text: string; color: string }> = {
@@ -105,8 +107,10 @@ export function Learning() {
             <ReviewPanel />
           ) : tab === 'performance' ? (
             <PerformancePanel symbols={list.map(s => s.symbol)} />
-          ) : (
+          ) : tab === 'backtest' ? (
             <BacktestPanel />
+          ) : (
+            <Simulator />
           )}
         </div>
       </Card>
