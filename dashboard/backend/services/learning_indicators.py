@@ -285,3 +285,29 @@ def indicator_warmup(cfg: dict) -> int:
     if cfg["macd"]["enabled"]:
         need.append((cfg["macd"]["slow"] + cfg["macd"]["signal"]) * 3)
     return min(max(need), 1500)
+
+
+def atr(candles: list[dict], n: int) -> float:
+    """마지막 봉 기준 ATR: 최근 n개 True Range의 단순 평균(봉이 n개보다 적으면 있는 만큼)."""
+    tr = [candles[0]["high"] - candles[0]["low"]]
+    for prev, cur in zip(candles, candles[1:]):
+        tr.append(max(cur["high"] - cur["low"], abs(cur["high"] - prev["close"]), abs(cur["low"] - prev["close"])))
+    win = tr[-n:]
+    return sum(win) / len(win)
+
+
+def swing_points(candles: list[dict], k: int, kind: str) -> list[tuple[int, float]]:
+    """좌우 k봉 스윙 (인덱스, 가격). kind는 "high" 또는 "low".
+
+    고점: 고가가 왼쪽 k봉보다 모두 크고 오른쪽 k봉보다 크거나 같다. 저점은 대칭.
+    오른쪽 k봉이 목록 안에 있어야 하므로 마지막 k봉은 스윙이 될 수 없다(확정 전).
+    """
+    key = "high" if kind == "high" else "low"
+    out = []
+    for i in range(k, len(candles) - k):
+        v = candles[i][key]
+        left = [candles[j][key] for j in range(i - k, i)]
+        right = [candles[j][key] for j in range(i + 1, i + k + 1)]
+        if (kind == "high" and v > max(left) and v >= max(right)) or (kind == "low" and v < min(left) and v <= min(right)):
+            out.append((i, v))
+    return out

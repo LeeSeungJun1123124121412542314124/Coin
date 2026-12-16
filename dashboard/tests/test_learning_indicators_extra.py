@@ -140,3 +140,37 @@ def test_valid_update_persists(state_db):
     update_settings({"indicators": {"ma": {"enabled": True, "type": "ema", "periods": [10, 30]}}})
     ma = get_settings()["indicators"]["ma"]
     assert ma == {"enabled": True, "type": "ema", "periods": [10, 30]}
+
+
+# ---- ATR·좌우 k봉 스윙 (자동 모의매매용) ----
+
+def _c(high, low, close):
+    return {"open_time": 0, "open": close, "high": high, "low": low, "close": close, "volume": 1.0}
+
+
+def test_atr_simple_mean_of_last_true_ranges():
+    # TR: 첫 봉 고-저=4, 둘째 max(3, |13-8|, |10-8|)=5, 셋째 max(6, |16-12|, |10-12|)=6
+    bars = [_c(10, 6, 8), _c(13, 10, 12), _c(16, 10, 14)]
+    assert li.atr(bars, 2) == pytest.approx((5 + 6) / 2)
+    assert li.atr(bars, 14) == pytest.approx((4 + 5 + 6) / 3)  # 봉이 n개보다 적으면 있는 만큼
+
+
+def test_swing_points_need_right_k_bars_to_confirm():
+    highs = [1, 2, 3, 9, 3, 2, 1]
+    bars = [_c(h, h - 1, h) for h in highs]
+    assert li.swing_points(bars, 3, "high") == [(3, 9)]
+    # 오른쪽에 봉이 k개 안 쌓였으면 확정되지 않는다
+    assert li.swing_points(bars[:-1], 3, "high") == []
+    assert li.swing_points(bars[:3], 3, "high") == []
+
+
+def test_swing_points_left_strict_right_not_strict():
+    # 왼쪽과 같은 고가는 스윙이 아니고, 오른쪽과 같은 고가는 스윙이다
+    bars = [_c(h, h - 1, h) for h in [1, 5, 5, 2]]
+    assert li.swing_points(bars, 1, "high") == [(1, 5)]
+
+
+def test_swing_points_low_is_symmetric():
+    lows = [9, 8, 7, 1, 7, 8, 9]
+    bars = [_c(l + 1, l, l) for l in lows]
+    assert li.swing_points(bars, 3, "low") == [(3, 1)]
