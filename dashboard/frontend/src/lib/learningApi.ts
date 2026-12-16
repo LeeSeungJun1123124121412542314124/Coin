@@ -26,6 +26,7 @@ export interface LearningSettings {
     rsi: { enabled: boolean; period: number }
     macd: { enabled: boolean; fast: number; slow: number; signal: number }
   }
+  autosim: AutosimSettings
 }
 
 export interface Candle {
@@ -264,6 +265,204 @@ export interface PerformanceResponse {
   usd_krw: number | null
 }
 
+// ── 시뮬레이터(autosim) 응답 타입 — 백엔드 api/autosim_routes.py 기준, 시각은 epoch ms ──
+
+export type Ruleset = '1.0' | '1.1'
+export type AutosimInterval = '1h' | '4h' | '1d'
+export type AutosimSide = 'LONG' | 'SHORT'
+
+export interface AutosimSettings {
+  enabled: boolean
+  sizing_mode: 'risk_fixed' | 'fixed_multiple'
+  risk_pct: number
+  leverage: number
+  margin_pct: number
+  max_leverage: number
+}
+
+export interface AutosimRulesetStatus {
+  run_id: number | null
+  active: boolean
+  analyze_from: number | null
+  clock: number | null
+  equity: number
+  realized_pnl: number
+  open_positions: number
+  closed_positions: number
+  margin_in_use: number
+}
+
+export interface AutosimStatus {
+  enabled: boolean
+  settings: AutosimSettings
+  start_equity: number
+  symbols: { eligible: string[]; excluded: { symbol: string; reason: string }[] }
+  rulesets: Record<Ruleset, AutosimRulesetStatus>
+  last_job: { run_at: string; status: string; reason: string | null } | null
+}
+
+export interface AutosimPositionCore {
+  id: number
+  run_id: number
+  symbol: string
+  interval: AutosimInterval
+  side: AutosimSide
+  status: 'open' | 'closed'
+  verdict: string | null
+  detail: string | null
+  plan_qty: number
+  leverage: number
+  margin: number
+  liq_price: number
+  opened_at: number
+  closed_at: number | null
+  gross_pnl: number
+  fees: number
+  funding: number
+  r_gross: number | null
+  r_net: number | null
+  flags: string[]
+  pnl_net: number
+}
+
+export interface AutosimPositionRow extends AutosimPositionCore {
+  total: number | null
+  ruleset: string
+}
+
+export interface AutosimPlan {
+  side: AutosimSide
+  atr: number
+  entry_a: number
+  entry_b: number | null
+  weight_a: number
+  weight_b: number
+  avg_entry: number
+  stop: number
+  risk: number
+  tp1: number
+  tp2: number | null
+  risk_free: number
+  rr: number
+}
+
+export interface AutosimSignal { code: string; pts: number; text: string }
+
+export interface AutosimAnalysisRow {
+  id: number
+  run_id: number
+  symbol: string
+  interval: AutosimInterval
+  bar_open_time: number
+  ruleset: string
+  scores: Record<string, number> | null
+  missing: string[] | null
+  wavg: number | null
+  total: number | null
+  side: AutosimSide | 'NEUTRAL' | null
+  skip_reason: string | null
+  position_id: number | null
+}
+
+export interface AutosimAnalysisFull extends Omit<AutosimAnalysisRow, 'position_id'> {
+  signals: Record<string, AutosimSignal[]> | null
+  plan: AutosimPlan | null
+}
+
+export interface AutosimEvent {
+  id: number
+  position_id: number
+  kind: string
+  ts: number
+  price: number | null
+  qty: number | null
+  fee: number | null
+  pnl: number | null
+}
+
+export interface AutosimPositionDetail {
+  position: AutosimPositionCore
+  analysis: AutosimAnalysisFull | null
+  events: AutosimEvent[]
+}
+
+// 통계 한 칸 (services/autosim/stats.py _cell)
+export interface AutosimCell {
+  n: number
+  wins: number
+  losses: number
+  win_rate: number | null
+  avg_r: number | null
+  median_r: number | null
+  avg_r_gross: number | null
+  ambiguous_rate: number | null
+  small_sample: boolean
+  baseline_avg_r?: number | null
+  diff_vs_baseline?: number | null
+}
+
+export interface AutosimStatsTable {
+  overall: AutosimCell
+  by_interval: Record<string, AutosimCell>
+  by_side: Record<string, AutosimCell>
+  by_total: Record<string, AutosimCell>
+  by_ruleset: Record<string, AutosimCell>
+  by_perspective: Record<string, { support: AutosimCell; oppose: AutosimCell }>
+  by_input: { complete: AutosimCell; missing: AutosimCell }
+  baselines?: Record<string, { overall: AutosimCell; by_interval: Record<string, AutosimCell> }>
+}
+
+export interface AutosimStatsResponse {
+  run_id: number | null
+  kind: 'live' | 'backtest'
+  status: string | null
+  stats: AutosimStatsTable | null
+}
+
+export interface AutosimComparison {
+  min_weeks: number
+  min_trades: number
+  weeks: number
+  trades: Record<Ruleset, number>
+  remaining_weeks: number
+  remaining_trades: Record<Ruleset, number>
+  ready: boolean
+  diff: number | null
+  ci95: [number, number] | null
+  conclusion: 'unknown' | 'higher' | 'lower' | null
+  by_interval: Record<string, { n: Record<Ruleset, number>; avg_r: Record<Ruleset, number | null>; diff: number | null }> | null
+  started_at: number | null
+}
+
+export type BacktestStatus = 'running' | 'done' | 'failed' | 'interrupted'
+export interface BacktestProgress { status: string; done: number; total: number | null; error: string | null }
+
+export interface AutosimBacktestItem {
+  run_id: number
+  status: BacktestStatus
+  created_at: string
+  symbols: string[] | null
+  ruleset: Ruleset | null
+  intervals: AutosimInterval[]
+  progress: BacktestProgress | null
+  overall: AutosimCell | null
+}
+
+export interface AutosimBacktestDetail {
+  run_id: number
+  status: BacktestStatus
+  progress: BacktestProgress | null
+  params: { symbols?: string[]; ruleset?: Ruleset; ranges?: Record<string, number | null>; error?: string } | null
+  summary: { stats?: AutosimStatsTable; hours?: number; elapsed_s?: number; error?: string } | null
+}
+
+export interface BacktestRequestBody {
+  symbols: string[]
+  intervals: AutosimInterval[]
+  days: number | null
+  ruleset: Ruleset
+}
+
 // ── API 호출 ──
 
 const jsonBody = (method: string, body: unknown): RequestInit => ({
@@ -318,3 +517,33 @@ export const confirmReview = (positionId: number, horizon: number, verdict: Verd
   )
 
 export const getPerformance = () => apiFetch<PerformanceResponse>('/api/learning/performance')
+
+// ── 시뮬레이터 호출 ──
+
+const AUTOSIM = '/api/learning/autosim'
+
+export const getAutosimStatus = () => apiFetch<AutosimStatus>(`${AUTOSIM}/status`)
+
+export const getAutosimPositions = (ruleset: Ruleset, status: 'open' | 'closed') =>
+  apiFetch<{ run_id: number | null; items: AutosimPositionRow[]; total: number }>(
+    `${AUTOSIM}/positions?${new URLSearchParams({ ruleset, status, limit: '100' })}`)
+
+export const getAutosimPosition = (id: number) => apiFetch<AutosimPositionDetail>(`${AUTOSIM}/positions/${id}`)
+
+export const getAutosimAnalyses = (ruleset: Ruleset, interval: AutosimInterval | null) => {
+  const q = new URLSearchParams({ ruleset, limit: '50' })
+  if (interval) q.set('interval', interval)
+  return apiFetch<{ run_id: number | null; items: AutosimAnalysisRow[] }>(`${AUTOSIM}/analyses?${q}`)
+}
+
+export const getAutosimStats = (ruleset: Ruleset) =>
+  apiFetch<AutosimStatsResponse>(`${AUTOSIM}/stats?${new URLSearchParams({ ruleset })}`)
+
+export const getAutosimComparison = () => apiFetch<AutosimComparison>(`${AUTOSIM}/comparison`)
+
+export const getAutosimBacktests = () => apiFetch<{ items: AutosimBacktestItem[] }>(`${AUTOSIM}/backtests`)
+
+export const getAutosimBacktest = (id: number) => apiFetch<AutosimBacktestDetail>(`${AUTOSIM}/backtests/${id}`)
+
+export const startAutosimBacktest = (body: BacktestRequestBody) =>
+  apiFetch<{ run_id: number; status: string }>(`${AUTOSIM}/backtests`, jsonBody('POST', body))
