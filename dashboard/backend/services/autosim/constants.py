@@ -106,3 +106,8 @@ MIN_RR = 1.0
 START_EQUITY = 10_000.0
 FEE_RATE = 0.0005           # 시장가 체결 금액의 0.05% (바이낸스 선물 VIP 0 taker)
 LIQ_STOP_MARGIN = 0.8       # 손절 폭이 청산 폭의 80% 안에 오도록 레버리지를 정한다
+
+# ---- 추적 (스펙 7절) ----
+EXIT_RISK_FREE_PCT = 0.25   # 본절 전환가에서 기준 수량의 25%
+EXIT_TP1_PCT = 0.50         # TP1에서 기준 수량의 50% (TP2가 없으면 남은 전량)
+EXPIRY_LTF_BARS = 100       # 진입 뒤 LTF 100봉이 지나면 전량 청산
