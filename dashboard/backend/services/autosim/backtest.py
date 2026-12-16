@@ -149,6 +149,11 @@ def start_backtest(params: dict) -> int:
     return run_id
 
 
+def running_run_id() -> int | None:
+    """지금 이 프로세스에서 진행 중인 과거 검증의 run id(없으면 None). 서버 재시작으로 끊긴 실행은 세지 않는다."""
+    return next((rid for rid, p in _progress.items() if p["status"] == "running"), None)
+
+
 def backtest_status(run_id: int) -> dict | None:
     """{run_id, status, progress(done/total/error 또는 None), params, summary}. 없는 run이면 None."""
     run = store.get_run(run_id)

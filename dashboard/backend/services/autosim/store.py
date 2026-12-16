@@ -70,6 +70,14 @@ def get_live_run_id(ruleset: str) -> int:
         ).lastrowid
 
 
+def find_live_run_id(ruleset: str) -> int | None:
+    """get_live_run_id와 같지만 없으면 만들지 않고 None(조회용)."""
+    for run in list_runs("live"):
+        if (run["params"] or {}).get("ruleset") == ruleset:
+            return run["id"]
+    return None
+
+
 def get_run(run_id: int) -> dict | None:
     with get_db() as conn:
         return _one(conn.execute("SELECT * FROM autosim_runs WHERE id=?", (run_id,)))
@@ -234,6 +242,68 @@ def realized_pnls(run_id: int) -> list[float]:
             "SELECT gross_pnl, fees, funding FROM autosim_positions WHERE run_id=? AND status='closed' "
             "ORDER BY closed_at, id", (run_id,)).fetchall()
     return [g - f + fu for g, f, fu in rows]
+
+
+def run_totals(run_id: int) -> dict:
+    """실행 단위 한 건의 열린·닫힌 포지션 수, 열린 증거금 합, 닫힌 포지션의 실현 순손익 합."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(status='open'), 0), COALESCE(SUM(status='closed'), 0), "
+            "COALESCE(SUM(CASE WHEN status='open' THEN margin END), 0), "
+            "COALESCE(SUM(CASE WHEN status='closed' THEN gross_pnl - fees + funding END), 0) "
+            "FROM autosim_positions WHERE run_id=?", (run_id,)).fetchone()
+    return {"open": row[0], "closed": row[1], "margin_in_use": row[2], "realized_pnl": row[3]}
+
+
+def first_analysis_time(run_ids: list[int]) -> int | None:
+    """주어진 실행 단위들의 가장 이른 분석 봉 시각."""
+    if not run_ids:
+        return None
+    with get_db() as conn:
+        return conn.execute(
+            f"SELECT MIN(bar_open_time) FROM autosim_analyses WHERE run_id IN ({', '.join('?' * len(run_ids))})",
+            run_ids).fetchone()[0]
+
+
+_POSITION_ROW_COLS = ("p.id, p.run_id, p.symbol, p.interval, p.side, p.status, p.verdict, p.detail, p.plan_qty, p.leverage, "
+                      "p.margin, p.liq_price, p.opened_at, p.closed_at, p.gross_pnl, p.fees, p.funding, p.r_gross, p.r_net, "
+                      "p.flags, a.total, a.ruleset")
+
+
+def list_position_rows(run_id: int, status: str | None = None, limit: int = 200) -> tuple[list[dict], int]:
+    """화면 표용 포지션 행(큰 state 제외, 총점 포함)을 최근 순으로 limit개와 조건에 맞는 전체 수."""
+    where, args = "WHERE p.run_id=?", [run_id]
+    if status:
+        where, args = where + " AND p.status=?", [*args, status]
+    with get_db() as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM autosim_positions p {where}", args).fetchone()[0]
+        rows = _rows(conn.execute(
+            f"SELECT {_POSITION_ROW_COLS} FROM autosim_positions p JOIN autosim_analyses a ON a.id=p.analysis_id {where} "
+            "ORDER BY COALESCE(p.closed_at, p.opened_at) DESC, p.id DESC LIMIT ?", (*args, limit)))
+    return rows, total
+
+
+def list_analysis_rows(run_id: int, symbol: str | None = None, interval: str | None = None, limit: int = 50) -> list[dict]:
+    """화면 표용 분석 행(신호 문장·계획 제외, 포지션 id 포함)을 최근 순으로."""
+    where, args = "WHERE a.run_id=?", [run_id]
+    for col, v in (("symbol", symbol), ("interval", interval)):
+        if v is not None:
+            where, args = where + f" AND a.{col}=?", [*args, v]
+    with get_db() as conn:
+        return _rows(conn.execute(
+            "SELECT a.id, a.run_id, a.symbol, a.interval, a.bar_open_time, a.ruleset, a.scores, a.missing, a.wavg, a.total, "
+            "a.side, a.skip_reason, p.id AS position_id FROM autosim_analyses a "
+            f"LEFT JOIN autosim_positions p ON p.analysis_id=a.id {where} "
+            "ORDER BY a.bar_open_time DESC, a.id DESC LIMIT ?", (*args, limit)))
+
+
+def list_trades(run_id: int) -> list[dict]:
+    """통계·비교 입력: 실행 단위의 모든 포지션을 stats.compute_stats가 받는 모양으로(진행 중은 verdict=open)."""
+    with get_db() as conn:
+        return _rows(conn.execute(
+            "SELECT p.interval, p.side, p.status, p.verdict, p.r_net, p.r_gross, p.flags, p.closed_at, "
+            "a.total, a.scores, a.ruleset, a.missing "
+            "FROM autosim_positions p JOIN autosim_analyses a ON a.id=p.analysis_id WHERE p.run_id=? ORDER BY p.id", (run_id,)))
 
 
 def get_position(position_id: int) -> dict | None:

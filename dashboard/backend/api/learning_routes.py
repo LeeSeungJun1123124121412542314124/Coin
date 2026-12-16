@@ -10,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from dashboard.backend.api.autosim_routes import router as autosim_router
 from dashboard.backend.collectors import binance_spot, exchange_rate
 from dashboard.backend.db.connection import get_db
 from dashboard.backend.services import (
@@ -20,6 +21,7 @@ from dashboard.backend.services.learning_snapshot import build_snapshot
 from dashboard.backend.services.learning_settings import LearningError, get_settings, update_settings
 
 router = APIRouter()
+router.include_router(autosim_router, prefix="/learning/autosim")
 
 # Binance kline 간격 (대소문자 구분: 1m이 아니라 1M이 월봉)
 Interval = Literal["1h", "4h", "1d", "1w", "1M"]

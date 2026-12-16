@@ -241,10 +241,16 @@ def process_hour(t: int, datas: dict[str, SymbolData], symbols: list[str], book:
 
 # ---------------------------------------------------------------- 자동 실행
 
+def exclusion_reason(item: dict) -> str | None:
+    """추적 종목(list_symbols의 행)이 분석 대상에서 빠진 사유 코드. 대상이면 None."""
+    if item["backfill_status"] != "done":
+        return "backfill_failed" if item["backfill_status"] == "failed" else "backfill_pending"
+    return "no_futures" if store.last_time("futures_1h", item["symbol"]) is None else None
+
+
 def _eligible_symbols() -> list[str]:
     """백필이 끝났고 선물 자료가 있는 추적 종목."""
-    return [s["symbol"] for s in list_symbols()
-            if s["backfill_status"] == "done" and store.last_time("futures_1h", s["symbol"]) is not None]
+    return [s["symbol"] for s in list_symbols() if exclusion_reason(s) is None]
 
 
 def run_autosim(now_ms: int) -> dict:
