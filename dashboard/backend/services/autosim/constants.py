@@ -92,3 +92,12 @@ WEIGHT_SUM = 5.5
 SAFETY_PULL = ((40, 0.30), (70, 0.12))
 LONG_MIN = 53
 SHORT_MAX = 47
+
+# ---- 가격 후보 (A-8)와 계획 (스펙 6절) ----
+LEVEL_SWINGS = 3            # LTF 스윙 고점·저점을 최근 것부터 몇 개씩
+LEVEL_RANGE_BARS = 20
+STOP_MIN_ATR = 1.0          # 손절은 종가에서 ATR 1배 이상
+ENTRY_B_MIN_ATR = 0.25      # 진입 B는 A에서 ATR 0.25배 이상
+ENTRY_A_WEIGHT = 0.3        # 진입 A 30%, B 70%
+TP_FALLBACK_R = 2           # 저항 후보가 없을 때 TP1 = 평균 진입가 + 2R
+MIN_RR = 1.0

@@ -183,9 +183,9 @@ def _climax(bars: list[dict]) -> tuple[int, int]:
     return buy, sell
 
 
-def _sweeps(bars: list[dict]) -> tuple[int, int]:
-    """최근 30봉의 (강세, 약세) 스윕 수. 강세 = 3봉 이상 앞·50봉 이내 스윙(k=2) 저점들의 최저값을 저가로 깨고 종가는 그 위."""
-    n, bull, bear = len(bars), 0, 0
+def sweep_bars(bars: list[dict]) -> tuple[list[dict], list[dict]]:
+    """최근 30봉 중 (강세, 약세) 스윕 봉. 강세 = 3봉 이상 앞·50봉 이내 스윙(k=2) 저점들의 최저값을 저가로 깨고 종가는 그 위."""
+    n, bull, bear = len(bars), [], []
     highs = swing_points(bars, C.VPA_SWING_K, "high")
     lows = swing_points(bars, C.VPA_SWING_K, "low")
     for i in range(n - C.VPA_SWEEP_BARS, n):
@@ -193,15 +193,16 @@ def _sweeps(bars: list[dict]) -> tuple[int, int]:
         low_ref = [v for j, v in lows if C.VPA_SWEEP_MIN_AGE <= i - j <= C.VPA_SWEEP_MAX_AGE]
         high_ref = [v for j, v in highs if C.VPA_SWEEP_MIN_AGE <= i - j <= C.VPA_SWEEP_MAX_AGE]
         if low_ref and b["low"] < min(low_ref) < b["close"]:
-            bull += 1
+            bull.append(b)
         if high_ref and b["high"] > max(high_ref) > b["close"]:
-            bear += 1
+            bear.append(b)
     return bull, bear
 
 
 def score_vpa(ltf: list[dict]) -> dict:
     buy_cl, sell_cl = _climax(ltf)
-    bull, bear = _sweeps(ltf)
+    bull_bars, bear_bars = sweep_bars(ltf)
+    bull, bear = len(bull_bars), len(bear_bars)
     net = bull - bear
     recent = ltf[-20:]
     vol = sum(b["volume"] for b in recent) or 1.0
