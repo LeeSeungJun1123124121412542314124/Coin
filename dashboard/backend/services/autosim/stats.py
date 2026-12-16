@@ -6,9 +6,18 @@
 
 from __future__ import annotations
 
+import random
 from statistics import mean, median
 
+from . import constants as C
+
 MIN_TRADES = 30  # 이보다 적은 칸은 "표본 부족"
+# 규칙 1.0·1.1 비교의 판단 기준 (스펙 6-1절)
+WEEK_MS = 7 * C.DAY_MS
+COMPARE_MIN_WEEKS = 8
+COMPARE_MIN_TRADES = 100
+BOOTSTRAP_RESAMPLES = 2000
+BOOTSTRAP_SEED = 20261216  # 같은 거래 목록이면 같은 구간이 나오게 고정
 WIN = ("hit", "even")
 LOSS = ("miss", "liquidated")  # 강제 청산은 승률에서 손절로 센다
 DIRECTIONAL = ("htf_ltf", "onchain", "vpa", "ict", "wyckoff")
@@ -92,4 +101,56 @@ def compute_stats(trades: list[dict], baselines: dict[str, list[dict]] | None = 
     }
     if base_out is not None:
         out["baselines"] = base_out
+    return out
+
+
+def _week_bootstrap(trades: dict[str, list[dict]], start_ms: int, buckets: int) -> list[float] | None:
+    """주 단위 부트스트랩: 같은 주 묶음을 두 규칙에 똑같이 복원 추출해 평균 R 차이(1.1 − 1.0)를 낸다. 구간 [2.5%, 97.5%]."""
+    sums = {v: [[0.0, 0] for _ in range(buckets)] for v in ("1.0", "1.1")}
+    for v, ts in trades.items():
+        for t in ts:
+            cell = sums[v][min(buckets - 1, max(0, (t["closed_at"] - start_ms) // WEEK_MS))]
+            cell[0] += t["r_net"]
+            cell[1] += 1
+    rng = random.Random(BOOTSTRAP_SEED)
+    diffs = []
+    for _ in range(BOOTSTRAP_RESAMPLES):
+        picks = rng.choices(range(buckets), k=buckets)
+        n10, n11 = sum(sums["1.0"][i][1] for i in picks), sum(sums["1.1"][i][1] for i in picks)
+        if n10 and n11:
+            diffs.append(sum(sums["1.1"][i][0] for i in picks) / n11 - sum(sums["1.0"][i][0] for i in picks) / n10)
+    if not diffs:
+        return None
+    diffs.sort()
+    return [diffs[int(0.025 * (len(diffs) - 1))], diffs[int(round(0.975 * (len(diffs) - 1)))]]
+
+
+def compare_rulesets(trades: dict[str, list[dict]], start_ms: int | None, now_ms: int) -> dict:
+    """자동 실행의 규칙 1.0·1.1 비교 (스펙 6-1절). trades = {"1.0": 닫힌 거래, "1.1": 닫힌 거래}, 거래: {interval, r_net, closed_at}.
+    start_ms = 첫 분석 시작 시각(없으면 아직 시작 전).
+
+    기준(시작 뒤 8주, 두 규칙 모두 닫힌 거래 100건 이상)을 채우기 전에는 차이·구간을 주지 않는다.
+    채우면 diff(평균 R 비용 후, 1.1 − 1.0), ci95(주 단위 부트스트랩 95% 구간), conclusion
+    (구간이 0을 포함하면 unknown, 아니면 higher|lower = 1.1이 1.0보다 높음|낮음), by_interval(참고: 봉별 차이, 구간 없음).
+    """
+    weeks = 0 if start_ms is None else max(0, (now_ms - start_ms) // WEEK_MS)
+    counts = {v: len(trades.get(v, [])) for v in ("1.0", "1.1")}
+    ready = weeks >= COMPARE_MIN_WEEKS and all(n >= COMPARE_MIN_TRADES for n in counts.values())
+    out = {"min_weeks": COMPARE_MIN_WEEKS, "min_trades": COMPARE_MIN_TRADES, "weeks": weeks, "trades": counts,
+           "remaining_weeks": max(0, COMPARE_MIN_WEEKS - weeks),
+           "remaining_trades": {v: max(0, COMPARE_MIN_TRADES - n) for v, n in counts.items()},
+           "ready": ready, "diff": None, "ci95": None, "conclusion": None, "by_interval": None}
+    if not ready:
+        return out
+    means = {v: mean(t["r_net"] for t in trades[v]) for v in counts}
+    out["diff"] = means["1.1"] - means["1.0"]
+    out["ci95"] = _week_bootstrap(trades, start_ms, weeks + 1)
+    lo, hi = out["ci95"] or (0.0, 0.0)
+    out["conclusion"] = "unknown" if lo <= 0 <= hi else ("higher" if lo > 0 else "lower")
+    by = {}
+    for iv in INTERVALS:
+        avg = {v: _avg([t["r_net"] for t in trades[v] if t["interval"] == iv]) for v in counts}
+        by[iv] = {"n": {v: sum(t["interval"] == iv for t in trades[v]) for v in counts}, "avg_r": avg,
+                  "diff": None if None in avg.values() else avg["1.1"] - avg["1.0"]}
+    out["by_interval"] = by
     return out

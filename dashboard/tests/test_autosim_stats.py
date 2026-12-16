@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from dashboard.backend.services.autosim.stats import compute_stats
+from dashboard.backend.services.autosim.stats import compare_rulesets, compute_stats
 
 
 def _t(verdict="hit", r=1.0, side="LONG", interval="1h", total=60.0, scores=None, missing=(), flags=(), ruleset="1.0", r_gross=None):
@@ -79,3 +79,66 @@ def test_baseline_comparison_matches_side_and_interval_mix():
     assert s["baselines"]["always_long"]["overall"]["n"] == 3
     assert s["baselines"]["always_short"]["by_interval"]["1h"]["n"] == 1
     assert "baselines" not in compute_stats(trades)
+
+
+# ---- 규칙 1.0·1.1 비교 (스펙 6-1절) ----
+
+WEEK = 7 * 86_400_000
+START = 1_800_000_000_000
+
+
+def _c(r, week, interval="1h"):
+    return {"interval": interval, "r_net": r, "closed_at": START + week * WEEK + 1000}
+
+
+def _cmp_trades(weeks=10, per_week=10, delta=0.5):
+    """1.1이 매주 1.0보다 평균 delta 높은 거래를 주마다 per_week건 만든다."""
+    a = [_c((-0.2 if i % 2 else 0.2), w) for w in range(weeks) for i in range(per_week)]
+    b = [_c(t["r_net"] + delta, w) for w, t in ((k // per_week, x) for k, x in enumerate(a))]
+    return {"1.0": a, "1.1": b}
+
+
+def test_compare_not_ready_before_eight_weeks_gives_no_diff_or_interval():
+    out = compare_rulesets(_cmp_trades(), START, START + 7 * WEEK + 5)
+    assert out["weeks"] == 7 and out["ready"] is False
+    assert out["remaining_weeks"] == 1 and out["remaining_trades"] == {"1.0": 0, "1.1": 0}
+    assert out["diff"] is None and out["ci95"] is None and out["conclusion"] is None and out["by_interval"] is None
+
+
+def test_compare_not_ready_before_100_trades_each():
+    trades = _cmp_trades(weeks=10, per_week=9)  # 90건씩
+    out = compare_rulesets(trades, START, START + 10 * WEEK)
+    assert out["ready"] is False and out["trades"] == {"1.0": 90, "1.1": 90}
+    assert out["remaining_trades"] == {"1.0": 10, "1.1": 10} and out["remaining_weeks"] == 0
+    assert out["diff"] is None
+
+
+def test_compare_not_started_when_no_start_time():
+    out = compare_rulesets({"1.0": [], "1.1": []}, None, START)
+    assert out["weeks"] == 0 and out["ready"] is False and out["trades"] == {"1.0": 0, "1.1": 0}
+    assert out["remaining_weeks"] == 8 and out["remaining_trades"] == {"1.0": 100, "1.1": 100}
+
+
+def test_compare_ready_gives_diff_in_rulesets_order_and_interval_excluding_zero():
+    out = compare_rulesets(_cmp_trades(delta=0.5), START, START + 10 * WEEK)
+    assert out["ready"] is True and out["weeks"] == 10
+    assert out["diff"] == pytest.approx(0.5)  # 1.1 - 1.0
+    lo, hi = out["ci95"]
+    assert lo <= 0.5 <= hi and lo > 0  # 매주 같은 차이이므로 구간이 0을 포함하지 않는다
+    assert out["conclusion"] == "higher"
+    assert out["by_interval"]["1h"]["diff"] == pytest.approx(0.5) and out["by_interval"]["4h"]["diff"] is None
+
+
+def test_compare_interval_containing_zero_is_unknown_and_lower_is_reported():
+    a = [_c(1.0 if (w + i) % 2 else -1.0, w) for w in range(10) for i in range(10)]
+    b = [_c(1.0 if (w + i + w) % 2 else -1.0, w) for w in range(10) for i in range(10)]  # 주마다 앞뒤가 뒤섞여 차이가 들쭉날쭉
+    out = compare_rulesets({"1.0": a, "1.1": b}, START, START + 10 * WEEK)
+    assert out["ready"] and out["ci95"][0] <= 0 <= out["ci95"][1] and out["conclusion"] == "unknown"
+    worse = compare_rulesets(_cmp_trades(delta=-0.5), START, START + 10 * WEEK)
+    assert worse["conclusion"] == "lower" and worse["ci95"][1] < 0
+
+
+def test_compare_bootstrap_is_reproducible():
+    t = {"1.0": [_c(0.1 * ((i * 7) % 5 - 2), i // 10) for i in range(100)],
+         "1.1": [_c(0.1 * ((i * 3) % 5 - 1), i // 10) for i in range(100)]}
+    assert compare_rulesets(t, START, START + 10 * WEEK)["ci95"] == compare_rulesets(t, START, START + 10 * WEEK)["ci95"]
