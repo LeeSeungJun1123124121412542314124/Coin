@@ -16,7 +16,8 @@ def size_position(plan: dict, equity: float, cash: float, settings: dict) -> tup
     avg = plan["avg_entry"]
     if settings["sizing_mode"] == "risk_fixed":
         qty = equity * settings["risk_pct"] / 100 / plan["risk"]
-        leverage = max(1, min(settings["max_leverage"], math.floor(C.LIQ_STOP_MARGIN / (plan["risk"] / avg))))
+        stop_width = abs(plan["entry_a"] - plan["stop"]) / plan["entry_a"]  # B 미체결(A만)에서도 손절이 먼저 오도록 A 기준
+        leverage = max(1, min(settings["max_leverage"], math.floor(C.LIQ_STOP_MARGIN / stop_width)))
         margin = qty * avg / leverage
         capped = margin > cash
         if capped:

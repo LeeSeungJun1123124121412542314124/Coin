@@ -23,9 +23,11 @@ def build_plan(side: str, price: float, atr: float, levels: list[dict]) -> tuple
     weight_a = 1.0 if entry_b is None else C.ENTRY_A_WEIGHT
     avg = p if entry_b is None else weight_a * p + (1 - weight_a) * entry_b
     risk = avg - stop
-    tp1 = next((v for v in above if v - avg >= risk), avg + C.TP_FALLBACK_R * risk)
+    tp1 = next((v for v in above if v - avg >= risk), max(avg + C.TP_FALLBACK_R * risk, p + risk))
     tp2 = next((v for v in above if v > tp1), None)
     risk_free = next((v for v in above if p < v < tp1), (avg + tp1) / 2)
+    if risk_free <= p:  # 평균 진입가가 A보다 많이 낮으면 중간값이 A 아래로 떨어진다
+        risk_free = (p + tp1) / 2
     rr = ((tp1 if tp2 is None else tp2) - avg) / risk
     if rr < C.MIN_RR:
         return None, "low_rr"

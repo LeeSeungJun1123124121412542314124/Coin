@@ -77,3 +77,35 @@ def test_short_symmetry():
     assert size["qty"] == pytest.approx(50.0) and size["liq_price"] == pytest.approx(103.5 * 1.08)
     assert gross_pnl("SHORT", 100.0, 94.0, 10.0) == pytest.approx(60.0)
     assert funding_cash("SHORT", 50.0, 96.0, 0.0001) == pytest.approx(0.48)  # 양수 펀딩비는 숏이 받는다
+
+
+def _long_plan(a, b, stop):
+    avg = a if b is None else 0.3 * a + 0.7 * b
+    return {"side": "LONG", "entry_a": a, "entry_b": b, "avg_entry": avg, "stop": stop, "risk": avg - stop}
+
+
+def test_leverage_uses_stop_width_from_entry_a():
+    # A 100, B 90, 손절 80: 평균 진입가 93 기준이면 5배지만 A만 체결돼도 손절이 먼저 오려면 20% → 4배
+    size, _ = size_position(_long_plan(100.0, 90.0, 80.0), 10_000.0, 10_000.0, RISK_FIXED)
+    assert size["leverage"] == 4
+
+
+def test_stop_comes_before_liquidation_whether_or_not_b_fills():
+    import random
+
+    from dashboard.backend.services.autosim.sizing import calc_liquidation_price
+    rnd = random.Random(7)
+    for _ in range(3000):
+        a = rnd.uniform(10, 1000)
+        stop = a * (1 - rnd.uniform(0.005, 0.5))
+        b = None if rnd.random() < 0.3 else stop + (a - stop) * rnd.uniform(0.05, 0.95)
+        for side in ("LONG", "SHORT"):
+            sign = 1 if side == "LONG" else -1
+            plan = _long_plan(a, b, stop)
+            if side == "SHORT":
+                plan = {"side": "SHORT", **{k: 2 * a - plan[k] for k in ("entry_a", "avg_entry", "stop")},
+                        "entry_b": None if b is None else 2 * a - b, "risk": plan["risk"]}
+            size, _ = size_position(plan, 10_000.0, 1e12, {**RISK_FIXED, "max_leverage": 10})
+            for avg in {plan["entry_a"], plan["avg_entry"]}:
+                liq = calc_liquidation_price(avg, size["leverage"], "long" if side == "LONG" else "short")
+                assert sign * liq < sign * plan["stop"], (side, plan, size["leverage"])

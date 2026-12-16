@@ -182,3 +182,30 @@ def test_closed_position_ignores_further_bars():
     s, _ = _run([(100, 100.2, 98.9, 99.2), (99, 99.5, 96.5, 97)])
     again, ev = step(s, _bars([QUIET] * 5)[4], [])
     assert again is s and ev == []
+
+
+# ---------------------------------------------------------------- 검토 수정
+
+@SIDES
+def test_breakeven_exit_comes_before_tp1_when_stop_moved_bar_touches_it(side):
+    # 한 봉에서 본절 전환가(101)·TP1(102)까지 오르고 저가(99.9)가 새 손절선(A만 체결, 평균 100) 아래: 본절 청산이 먼저
+    s, ev = _run([(100, 102.5, 99.9, 102)], side)
+    assert _kinds(ev) == ["entry_a", "risk_free", "breakeven"]
+    assert s["verdict"] == "even" and s["tp1_hit"] is False
+    assert "ambiguous" in s["flags"]
+    # 저가가 새 손절선에 닿지 않으면 그대로 TP1까지 간다
+    s, ev = _run([(100, 102.5, 100.1, 102)], side)
+    assert _kinds(ev) == ["entry_a", "risk_free", "tp1"] and s["tp1_hit"] is True
+
+
+@SIDES
+def test_liquidation_before_b_fill_when_a_only_liquidation_is_closer_than_b(side):
+    # 20배 A만의 청산가 97.5가 B(95)보다 진입가에 가깝다: B 체결 전에 청산, 수량은 A 몫(30)뿐
+    plan = dict(LONG_PLAN, entry_b=95.0, avg_entry=96.5, stop=90.0, risk=6.5, risk_free=102.0, tp1=110.0, tp2=None)
+    s, ev = _run([(100, 100.2, 94.0, 94.5)], side, plan=plan, leverage=20)
+    assert _kinds(ev) == ["entry_a", "liquidation"]
+    assert ev[-1]["price"] == pytest.approx(_price(97.5, side)) and ev[-1]["qty"] == pytest.approx(30.0)
+    assert s["verdict"] == "liquidated" and "partial" in s["flags"]
+    # 청산가가 B보다 먼 경우(3배)에는 B가 먼저 체결된다
+    s, ev = _run([(100, 100.2, 94.0, 94.5)], side, plan=plan, leverage=3)
+    assert _kinds(ev)[:2] == ["entry_a", "entry_b"]

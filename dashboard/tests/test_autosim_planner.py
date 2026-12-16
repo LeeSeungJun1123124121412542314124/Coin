@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from dashboard.backend.services.autosim import constants as C
@@ -150,3 +152,56 @@ def test_short_no_stop_and_fallbacks():
     assert build_plan("SHORT", 100.0, 2.0, _lv(resistance=[101]))[1] == "no_stop"
     plan, _ = build_plan("SHORT", 100.0, 2.0, _lv(resistance=[103]))
     assert plan["entry_b"] is None and plan["tp1"] == 94.0 and plan["tp2"] is None and plan["risk_free"] == 97.0
+
+
+# ---------------------------------------------------------------- 검토 수정: 본절 전환가·TP1 대체값
+
+def test_risk_free_fallback_never_below_a_when_average_is_far_below():
+    # B가 체결되면 평균 진입가(99.44)가 A(100)보다 낮아, 평균과 TP1의 중간(99.87)은 A보다 불리하다 → A와 TP1의 중간
+    plan, skip = build_plan("LONG", 100.0, 1.0, _lv(support=[99.2, 99.0], resistance=[100.3]))
+    assert skip is None
+    assert plan["avg_entry"] == pytest.approx(99.44) and plan["tp1"] == 100.3
+    assert plan["risk_free"] == pytest.approx((100.0 + 100.3) / 2)
+    assert plan["entry_a"] < plan["risk_free"] < plan["tp1"]
+
+
+def test_tp1_fallback_takes_farther_of_two_r_and_a_plus_one_r():
+    # 저항 후보가 없다: 평균 진입가 + 2R = 100.32, A + 1R = 100.44 → 먼 쪽
+    plan, _ = build_plan("LONG", 100.0, 1.0, _lv(support=[99.2, 99.0]))
+    assert plan["risk"] == pytest.approx(0.44)
+    assert plan["tp1"] == pytest.approx(100.44)
+    assert plan["risk_free"] == pytest.approx((100.0 + 100.44) / 2)
+    # B가 없으면 평균 진입가 = A라서 기존 식(평균 진입가 + 2R)이 먼 쪽이다
+    plan, _ = build_plan("LONG", 100.0, 2.0, _lv(support=[97]))
+    assert plan["tp1"] == pytest.approx(106.0)
+
+
+def _random_levels(rnd, price):
+    out = []
+    for _ in range(rnd.randint(0, 8)):
+        out.append({"price": price * (1 - rnd.uniform(0.001, 0.08)), "kind": "support", "source": "r"})
+    for _ in range(rnd.randint(0, 8)):
+        out.append({"price": price * (1 + rnd.uniform(0.001, 0.08)), "kind": "resistance", "source": "r"})
+    return out
+
+
+def test_plan_price_order_holds_for_random_candidates():
+    rnd = random.Random(20261210)
+    made = 0
+    for _ in range(4000):
+        price = rnd.uniform(1, 100_000)
+        atr = price * rnd.uniform(0.0005, 0.03)
+        levels = _random_levels(rnd, price)
+        for side in ("LONG", "SHORT"):
+            lv = levels if side == "LONG" else [
+                {**x, "price": 2 * price - x["price"], "kind": "resistance" if x["kind"] == "support" else "support"} for x in levels]
+            plan, _ = build_plan(side, price, atr, lv)
+            if plan is None:
+                continue
+            made += 1
+            sign = 1 if side == "LONG" else -1
+            chain = [plan["stop"], plan["entry_b"] if plan["entry_b"] is not None else plan["stop"] + (plan["entry_a"] - plan["stop"]) / 2,
+                     plan["entry_a"], plan["risk_free"], plan["tp1"], plan["tp2"] if plan["tp2"] is not None else plan["tp1"] + abs(plan["tp1"]) * 1e-6 * sign]
+            chain = [sign * v for v in chain]
+            assert all(a < b for a, b in zip(chain, chain[1:])), (side, plan)
+    assert made > 2000

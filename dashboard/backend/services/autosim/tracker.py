@@ -111,7 +111,8 @@ def step(state: dict, bar: dict, fundings: list[dict] | None) -> tuple[dict, lis
 
     # 1. 불리한 쪽 먼저: B 체결 → 청산·손절
     b_filled_now = False
-    if s["b_pending"] and low <= sign * s["entry_b"]:
+    # A만의 청산가가 B보다 진입가에 가까우면 B에 닿기 전에 청산된다(아래 청산 판정이 처리)
+    if s["b_pending"] and low <= sign * s["entry_b"] and sign * s["liq_price"] <= sign * s["entry_b"]:
         qty_b, price_b = s["qty_b"], s["entry_b"]
         s["avg"] = (s["avg"] * s["held"] + price_b * qty_b) / (s["held"] + qty_b)
         s["held"] += qty_b
@@ -135,14 +136,17 @@ def step(state: dict, bar: dict, fundings: list[dict] | None) -> tuple[dict, lis
         _flag(s, "ambiguous")
 
     # 2. 유리한 쪽: 가격 순서대로
-    stop_moved = False
     if not s["risk_free_hit"] and h >= sign * s["risk_free"]:
         s["b_pending"] = False
         s["base_qty"] = s["held"]
         s["risk_free_hit"] = True
         _sell(s, events, "risk_free", t, s["risk_free"], C.EXIT_RISK_FREE_PCT * s["base_qty"])
         s["stop"] = s["avg"]
-        stop_moved = True
+        # 손절 기준이 옮겨진 봉의 저가가 새 기준에 닿으면 TP1·TP2보다 본절 청산이 먼저(보수적)
+        if low <= sign * s["stop"]:
+            _flag(s, "ambiguous")
+            _exit_all(s, events, "breakeven", t, s["stop"])
+            return _finish(s, bar, events)
     if s["risk_free_hit"] and not s["tp1_hit"] and h >= sign * s["tp1"]:
         s["tp1_hit"] = True
         qty = s["held"] if s["tp2"] is None else C.EXIT_TP1_PCT * s["base_qty"]
@@ -152,12 +156,6 @@ def step(state: dict, bar: dict, fundings: list[dict] | None) -> tuple[dict, lis
         _sell(s, events, "tp2", t, s["tp2"], s["held"])
     if s["held"] <= 0:
         _finalize(s, "tp", t)
-        return _finish(s, bar, events)
-
-    # 본절 전환 뒤 같은 봉 저가가 새 손절선(체결 평균가)에 닿으면 손절 우선
-    if stop_moved and low <= sign * s["stop"]:
-        _flag(s, "ambiguous")
-        _exit_all(s, events, "breakeven", t, s["stop"])
         return _finish(s, bar, events)
 
     # 3. 시간 초과
