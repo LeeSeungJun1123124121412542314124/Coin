@@ -21,7 +21,7 @@ from . import store
 from .analyze import analyze
 from .bars import upto
 from .sizing import size_position
-from .tracker import open_position, step
+from .tracker import close_untracked, open_position, step
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +102,13 @@ def data_ready(d: SymbolData, t: int, now_ms: int | None) -> bool:
         i = bisect_left(d.funding, t - C.HOUR_MS, key=lambda r: r["funding_time"])
         return i < len(d.funding) and d.funding[i]["funding_time"] < t
     return True
+
+
+def spot_hole(d: SymbolData, t: int) -> bool:
+    """T에 마감되는 현물 봉 중 빠진 것이 모두 영구히 빠진 것인가(같은 간격의 더 늦은 봉이 이미 저장돼 있다).
+    거래소에 없는 봉으로 보고 그 종목의 그 T 분석만 건너뛴다. 하나라도 더 늦은 봉이 없으면(아직 수집 전) False."""
+    missing = [iv for iv in _closing(t) if t - C.INTERVAL_MS[iv] not in d.opens[iv]]
+    return bool(missing) and all(max(d.opens[iv], default=-1) > t - C.INTERVAL_MS[iv] for iv in missing)
 
 
 def _fundings(d: SymbolData, bar_open: int) -> list[dict] | None:
@@ -276,22 +283,37 @@ def _catch_up(now_ms: int) -> dict:
         book.open.append({"id": row["id"], "symbol": row["symbol"], "interval": row["interval"],
                           "opened_at": row["opened_at"], "state": row["state"], "events": []})
     eligible = _eligible_symbols()
-    symbols = sorted(set(eligible) | {r["symbol"] for r in book.open})
+    listed = {s["symbol"] for s in list_symbols()}
+    untracked = [r for r in book.open if r["symbol"] not in listed]  # 목록에서 빠진 종목(백필 중·실패는 목록에 있다)
+    symbols = sorted(set(eligible) | {r["symbol"] for r in book.open if r["symbol"] in listed})
 
     first_t = params["clock"] + C.HOUR_MS
     if not book.open:  # 추적할 것도 분석할 시각도 없는 구간은 건너뛴다
         first_t = max(first_t, floor_hour(params["analyze_from"]) + C.HOUR_MS)
     last_t = floor_hour(now_ms)
     result = {"status": "ok", "processed": 0, "clock": params["clock"]}
-    if first_t > last_t or not symbols:
+    if first_t > last_t or not (symbols or untracked):
         return result
 
     datas = {s: load_symbol_data(s, first_t, last_t) for s in symbols}
     for t in range(first_t, last_t + 1, C.HOUR_MS):
-        if not all(data_ready(datas[s], t, now_ms) for s in symbols):
-            logger.info("autosim: 자료 대기, %s에서 멈춤", t)
-            return {**result, "status": "stalled", "stalled_at": t}
-        new, updates = process_hour(t, datas, eligible, book, settings, analyze_after)
+        ready = []
+        for s in symbols:
+            if data_ready(datas[s], t, now_ms):
+                ready.append(s)
+            elif not spot_hole(datas[s], t):
+                logger.info("autosim: 자료 대기, %s에서 멈춤", t)
+                return {**result, "status": "stalled", "stalled_at": t}
+        closed = []  # 빠진 종목의 포지션은 이번 실행의 첫 T에 마지막 종가로 청산한다
+        for rec in untracked:
+            rec["state"], events = close_untracked(rec["state"], t)
+            rec["events"] += events
+            book.open.remove(rec)
+            book.realized += rec["state"]["pnl_net"]
+            closed.append((rec, events))
+        untracked = []
+        new, updates = process_hour(t, datas, [s for s in eligible if s in ready], book, settings, analyze_after)
+        updates = closed + updates
         ids = store.commit_hour(
             run_id, t,
             [({**row, "run_id": run_id}, None if rec is None else position_row(rec), events) for row, rec, events in new],

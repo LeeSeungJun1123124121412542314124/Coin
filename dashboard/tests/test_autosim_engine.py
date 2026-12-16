@@ -7,9 +7,10 @@ from autosim_world import D, H, T0, seed_world, snapshot, use_db
 
 from dashboard.backend.db import connection
 from dashboard.backend.db.connection import get_db
-from dashboard.backend.services.autosim import engine, store
+from dashboard.backend.services.autosim import backtest, engine, store
 from dashboard.backend.services.autosim import constants as C
-from dashboard.backend.services.learning_settings import update_settings
+from dashboard.backend.services.learning_settings import get_settings, update_settings
+from dashboard.backend.services.learning_symbols import remove_symbol
 
 HOURS = 72  # 세 번의 00시(1d)와 4h 마감을 지난다
 OFFSET = 600_000  # 정각 10분 뒤에 부른다
@@ -147,16 +148,15 @@ def test_exception_during_calculation_leaves_clock_untouched(world, monkeypatch)
 def test_late_daily_bar_stops_then_resumes(world):
     markets = seed_world()
     day = T0 // D * D + D  # T0 다음 00시
-    with get_db() as conn:  # 그 00시에 마감되는 일봉이 아직 수집되지 않음
-        conn.execute("DELETE FROM learning_candles WHERE symbol='AAAUSDT' AND interval='1d' AND open_time=?", (day - D,))
+    with get_db() as conn:  # 그 00시에 마감되는 일봉과 그 뒤 일봉이 아직 수집되지 않음(더 늦은 봉이 없는 '늦은' 봉)
+        conn.execute("DELETE FROM learning_candles WHERE symbol='AAAUSDT' AND interval='1d' AND open_time>=?", (day - D,))
     _enable_at_t0()
     r = engine.run_autosim(T0 + HOURS * H + OFFSET)
     assert r["status"] == "stalled" and r["stalled_at"] == day and r["clock"] == day - H
-    late = markets["AAAUSDT"]["candles"]["1d"]
-    bar = next(b for b in late if b["open_time"] == day - D)
+    late = [b for b in markets["AAAUSDT"]["candles"]["1d"] if day - D <= b["open_time"] <= T0 + HOURS * H]
     with get_db() as conn:
-        conn.execute("INSERT INTO learning_candles VALUES ('AAAUSDT', '1d', ?, ?, ?, ?, ?, ?)",
-                     (bar["open_time"], bar["open"], bar["high"], bar["low"], bar["close"], bar["volume"]))
+        conn.executemany("INSERT INTO learning_candles VALUES ('AAAUSDT', '1d', ?, ?, ?, ?, ?, ?)",
+                         [(b["open_time"], b["open"], b["high"], b["low"], b["close"], b["volume"]) for b in late])
     r = engine.run_autosim(T0 + HOURS * H + OFFSET)
     assert r["status"] == "ok" and r["clock"] == T0 + HOURS * H
     resumed = snapshot(_live_id())
@@ -165,6 +165,82 @@ def test_late_daily_bar_stops_then_resumes(world):
     _enable_at_t0()
     engine.run_autosim(T0 + HOURS * H + OFFSET)
     assert snapshot(_live_id()) == resumed
+
+
+def test_permanent_hole_in_spot_bars_skips_only_that_symbol_at_that_t_and_matches_backtest(world):
+    seed_world()
+    t_hole = T0 + 8 * H
+    hole = {"symbol": "AAAUSDT", "interval": "4h", "open": t_hole - 4 * H}
+
+    def punch() -> None:
+        with get_db() as conn:  # 같은 종목·같은 간격의 더 늦은 봉은 저장돼 있는 빠진 봉
+            conn.execute("DELETE FROM learning_candles WHERE symbol=? AND interval=? AND open_time=?", tuple(hole.values()))
+
+    punch()
+    _enable_at_t0()
+    r = engine.run_autosim(T0 + HOURS * H + OFFSET)
+    assert r["status"] == "ok" and r["clock"] == T0 + HOURS * H and r["processed"] == HOURS
+    seen = {(a["symbol"], a["interval"], a["bar_open_time"]) for a in store.list_analyses(_live_id(), limit=5000)}
+    assert ("AAAUSDT", "1h", t_hole - H) not in seen and ("AAAUSDT", "4h", t_hole - 4 * H) not in seen  # 그 T의 AAA 분석만 없다
+    assert ("BBBUSDT", "1h", t_hole - H) in seen and ("BBBUSDT", "4h", t_hole - 4 * H) in seen
+    assert ("AAAUSDT", "1h", t_hole) in seen  # 다음 T부터는 정상
+    live = snapshot(_live_id())
+
+    world("backtest")
+    seed_world()
+    punch()
+    window = (HOURS - 1) * H
+    run_id = backtest.run_backtest({
+        "symbols": ["AAAUSDT", "BBBUSDT"], "end_ms": T0 + HOURS * H, "ranges": {"1h": window, "4h": window, "1d": window},
+        "settings": get_settings()["autosim"]})
+    assert snapshot(run_id) == live
+
+
+# ---------------------------------------------------------------- 추적 목록에서 빠진 종목 (스펙 9절)
+
+def _run_until_open(symbol: str) -> None:
+    for k in range(1, HOURS // 2):
+        engine.run_autosim(T0 + k * H + OFFSET)
+        if any(p["symbol"] == symbol for p in store.list_positions(_live_id(), "open")):
+            return
+    pytest.fail(f"{symbol} 열린 포지션이 생기지 않음")
+
+
+def test_untracked_symbol_position_is_closed_at_last_close_and_other_symbols_continue(world):
+    seed_world()
+    _enable_at_t0()
+    _run_until_open("AAAUSDT")
+    before = next(p for p in store.list_positions(_live_id(), "open") if p["symbol"] == "AAAUSDT")
+    clock = store.get_run(_live_id())["params"]["clock"]
+    last_close = before["state"]["last_close"]
+    n_bbb = len(store.list_analyses(_live_id(), "BBBUSDT", limit=5000))
+    remove_symbol("AAAUSDT")
+    with get_db() as conn:  # 빠진 종목은 새 봉이 더 들어오지 않는다
+        conn.execute("DELETE FROM learning_candles WHERE symbol='AAAUSDT' AND open_time>=?", (clock,))
+        conn.execute("DELETE FROM autosim_futures_1h WHERE symbol='AAAUSDT' AND open_time>=?", (clock,))
+    r = engine.run_autosim(T0 + HOURS * H + OFFSET)
+    assert r["status"] == "ok" and r["clock"] == T0 + HOURS * H
+
+    after = store.get_position(before["id"])
+    assert after["status"] == "closed" and after["closed_at"] == clock + H
+    assert "untracked" in after["flags"] and after["verdict"] in ("expired", "hit")
+    exit_event = store.list_events(before["id"])[-1]
+    assert exit_event["kind"] == "expired" and exit_event["ts"] == clock + H and exit_event["price"] == last_close
+    assert len(store.list_analyses(_live_id(), "BBBUSDT", limit=5000)) > n_bbb  # 다른 종목은 정상 진행
+    assert not [a for a in store.list_analyses(_live_id(), "AAAUSDT", limit=5000) if a["bar_open_time"] >= clock]
+
+
+def test_symbol_still_listed_but_backfilling_is_not_untracked(world):
+    seed_world()
+    _enable_at_t0()
+    _run_until_open("AAAUSDT")
+    before = next(p for p in store.list_positions(_live_id(), "open") if p["symbol"] == "AAAUSDT")
+    with get_db() as conn:
+        conn.execute("UPDATE learning_symbols SET backfill_status='running' WHERE symbol='AAAUSDT'")
+    r = engine.run_autosim(T0 + HOURS * H + OFFSET)
+    assert r["status"] == "ok"
+    assert all("untracked" not in p["flags"] for p in store.list_positions(_live_id(), symbol="AAAUSDT"))
+    assert store.get_position(before["id"])["last_bar_time"] > before["last_bar_time"]  # 계속 추적된다
 
 
 def test_missing_futures_wait_only_within_six_hours(world):

@@ -77,6 +77,15 @@ def _exit_all(s: dict, events: list[dict], kind: str, time: int, price: float) -
     _finalize(s, kind, time)
 
 
+def close_untracked(state: dict, time: int) -> tuple[dict, list[dict]]:
+    """추적 목록에서 빠진 종목의 열린 포지션을 마지막으로 처리한 종가로 전량 청산한다(판정은 시간 초과와 같은 규칙, 스펙 9절)."""
+    s = {**state, "flags": list(state["flags"])}
+    events: list[dict] = []
+    _flag(s, "untracked")
+    _exit_all(s, events, "expired", time, s["last_close"])
+    return s, events
+
+
 def step(state: dict, bar: dict, fundings: list[dict] | None) -> tuple[dict, list[dict]]:
     """1시간봉 하나를 처리한다. fundings = 이 봉 안의 펀딩 [{funding_time, rate}], 펀딩 이력이 없으면 None.
 

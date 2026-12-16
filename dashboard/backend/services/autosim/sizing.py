@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
-import math
-
-from ..sim_engine import calc_liquidation_price
+from ..sim_engine import _get_mmr, calc_liquidation_price
 from . import constants as C
+
+
+def _leverage(stop_width: float, max_leverage: int) -> int:
+    """max_leverage 이하에서 손절 폭 ≤ 0.8 × (1/L − 유지증거금률(L))을 만족하는 가장 큰 정수. 없으면 1."""
+    for lev in range(max_leverage, 1, -1):
+        if stop_width <= C.LIQ_STOP_MARGIN * (1 / lev - _get_mmr(lev)):
+            return lev
+    return 1
 
 
 def size_position(plan: dict, equity: float, cash: float, settings: dict) -> tuple[dict | None, str | None]:
@@ -17,7 +23,7 @@ def size_position(plan: dict, equity: float, cash: float, settings: dict) -> tup
     if settings["sizing_mode"] == "risk_fixed":
         qty = equity * settings["risk_pct"] / 100 / plan["risk"]
         stop_width = abs(plan["entry_a"] - plan["stop"]) / plan["entry_a"]  # B 미체결(A만)에서도 손절이 먼저 오도록 A 기준
-        leverage = max(1, min(settings["max_leverage"], math.floor(C.LIQ_STOP_MARGIN / stop_width)))
+        leverage = _leverage(stop_width, settings["max_leverage"])
         margin = qty * avg / leverage
         capped = margin > cash
         if capped:

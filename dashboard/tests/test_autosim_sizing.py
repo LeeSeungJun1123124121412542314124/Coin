@@ -43,8 +43,9 @@ def test_risk_fixed_loss_equals_risk_pct_of_equity():
 
 
 def test_leverage_makes_stop_come_before_liquidation():
-    # 손절폭 20% → 0.8 ÷ 0.2 = 4배, 손절폭 5% → 16배지만 상한 10배, 손절폭 90% → 최소 1배
-    for risk, avg, expect in ((20.0, 100.0, 4), (5.0, 100.0, 10), (90.0, 100.0, 1)):
+    # 스펙 8절: 손절폭 ≤ 0.8 × (1/L − 유지증거금률(L)). 20%는 4배(0.8 × (0.25 − 0.01) = 19.2%)가 모자라 3배,
+    # 5%는 상한 10배(0.8 × (0.1 − 0.02) = 6.4%)에서 만족, 90%는 1배로도 안 맞아 최소 1배
+    for risk, avg, expect in ((20.0, 100.0, 3), (5.0, 100.0, 10), (90.0, 100.0, 1)):
         plan = {**PLAN, "entry_b": None, "avg_entry": avg, "entry_a": avg, "stop": avg - risk, "risk": risk}
         assert size_position(plan, 10_000.0, 10_000.0, RISK_FIXED)[0]["leverage"] == expect
 
@@ -85,9 +86,10 @@ def _long_plan(a, b, stop):
 
 
 def test_leverage_uses_stop_width_from_entry_a():
-    # A 100, B 90, 손절 80: 평균 진입가 93 기준이면 5배지만 A만 체결돼도 손절이 먼저 오려면 20% → 4배
+    # A 100, B 90, 손절 80: 평균 진입가 93 기준이면 손절폭 14%라 더 높은 배수가 가능하지만,
+    # A만 체결돼도 손절이 먼저 오려면 20% 기준 → 3배
     size, _ = size_position(_long_plan(100.0, 90.0, 80.0), 10_000.0, 10_000.0, RISK_FIXED)
-    assert size["leverage"] == 4
+    assert size["leverage"] == 3
 
 
 def test_stop_comes_before_liquidation_whether_or_not_b_fills():
@@ -105,7 +107,29 @@ def test_stop_comes_before_liquidation_whether_or_not_b_fills():
             if side == "SHORT":
                 plan = {"side": "SHORT", **{k: 2 * a - plan[k] for k in ("entry_a", "avg_entry", "stop")},
                         "entry_b": None if b is None else 2 * a - b, "risk": plan["risk"]}
-            size, _ = size_position(plan, 10_000.0, 1e12, {**RISK_FIXED, "max_leverage": 10})
-            for avg in {plan["entry_a"], plan["avg_entry"]}:
-                liq = calc_liquidation_price(avg, size["leverage"], "long" if side == "LONG" else "short")
-                assert sign * liq < sign * plan["stop"], (side, plan, size["leverage"])
+            for max_leverage in range(1, 21):
+                size, _ = size_position(plan, 10_000.0, 1e12, {**RISK_FIXED, "max_leverage": max_leverage})
+                assert 1 <= size["leverage"] <= max_leverage
+                for avg in {plan["entry_a"], plan["avg_entry"]}:  # B 체결 전(A만)과 후(평균)
+                    liq = calc_liquidation_price(avg, size["leverage"], "long" if side == "LONG" else "short")
+                    assert sign * liq < sign * plan["stop"], (side, plan, max_leverage, size["leverage"])
+
+
+def test_leverage_is_largest_integer_meeting_maintenance_margin_formula():
+    from dashboard.backend.services.sim_engine import _get_mmr
+    for max_leverage in range(1, 21):
+        for width in (0.005, 0.01, 0.025, 0.03, 0.04, 0.08, 0.2, 0.9):
+            plan = {"side": "LONG", "entry_a": 100.0, "entry_b": None, "avg_entry": 100.0, "stop": 100.0 * (1 - width),
+                    "risk": 100.0 * width}
+            got = size_position(plan, 10_000.0, 1e12, {**RISK_FIXED, "max_leverage": max_leverage})[0]["leverage"]
+            ok = [lev for lev in range(1, max_leverage + 1) if width <= 0.8 * (1 / lev - _get_mmr(lev))]
+            assert got == (max(ok) if ok else 1), (max_leverage, width)
+
+
+def test_max_leverage_20_with_stop_2_5_to_4_percent_keeps_stop_before_liquidation():
+    # 지금 식(0.8 ÷ 폭)은 폭 2.5%에서 20배를 고르고 청산 폭 2.5%(1/20 − 0.025)가 손절 폭과 같아 청산이 먼저 온다
+    for width in (0.025, 0.03, 0.04):
+        plan = {"side": "LONG", "entry_a": 100.0, "entry_b": None, "avg_entry": 100.0, "stop": 100.0 * (1 - width),
+                "risk": 100.0 * width}
+        size, _ = size_position(plan, 10_000.0, 1e12, {**RISK_FIXED, "max_leverage": 20})
+        assert size["liq_price"] < plan["stop"], (width, size["leverage"])
