@@ -94,3 +94,53 @@ def test_future_bar_raises():
     hourly = _hours(T0 - 24 * H, 24 + 6)  # 마지막 봉(05:00 시작)은 06:00에 마감 -> t 이후
     with pytest.raises(AssertionError):
         htf_with_forming("1h", {"1h": hourly}, t)
+
+
+# ---------------------------------------------------------------- 선물 1시간 자료를 LTF에 맞추기
+
+def _fut(start, n, volume=10.0, taker=6.0):
+    return [{"open_time": start + i * H, "volume": volume, "taker_buy_volume": taker} for i in range(n)]
+
+
+def _stats(start, n):
+    return [{"ts": start + i * H, "open_interest": 100.0 + i, "circ_supply": 1000.0, "top_long_short_ratio": 1.0 + i / 100}
+            for i in range(n)]
+
+
+def test_futures_delta_sums_hours_into_ltf_bar():
+    from dashboard.backend.services.autosim.bars import ltf_futures
+
+    t = T0 + 8 * H  # 4h 봉 두 개(00~04, 04~08)가 마감
+    out = ltf_futures("4h", t, _fut(T0, 8), _stats(T0, 9), [], 2)
+    # 한 봉: 거래량 40, 체결 매수 24 → 델타 = 2×24 − 40 = 8
+    assert out["delta"] == [8.0, 8.0]
+
+
+def test_futures_delta_is_none_when_an_hour_is_missing_or_null():
+    from dashboard.backend.services.autosim.bars import ltf_futures
+
+    rows = _fut(T0, 8)
+    rows[1]["taker_buy_volume"] = None   # 첫 봉: 체결 매수량 없음
+    del rows[5]                          # 둘째 봉: 한 시간 빠짐
+    assert ltf_futures("4h", T0 + 8 * H, rows, [], [], 2)["delta"] == [None, None]
+
+
+def test_futures_stats_use_last_row_at_or_before_bar_close():
+    from dashboard.backend.services.autosim.bars import ltf_futures
+
+    t = T0 + 8 * H
+    out = ltf_futures("4h", t, [], _stats(T0, 20), [], 2)
+    # 봉 마감 T0+4h → ts ≤ 마감인 마지막 행은 4번째 행(100+4), 현재 봉은 T0+8h → 108. 미래 행(T0+9h~)은 쓰지 않는다
+    assert out["open_interest"] == [104.0, 108.0]
+    assert out["long_short"] == [pytest.approx(1.04), pytest.approx(1.08)]
+
+
+def test_futures_circ_supply_funding_and_fallback():
+    from dashboard.backend.services.autosim.bars import ltf_futures
+
+    funding = [{"funding_time": T0 + 8 * H - 1, "rate": 0.0001}, {"funding_time": T0 + 8 * H + 1, "rate": 0.5}]
+    out = ltf_futures("4h", T0 + 8 * H, [], _stats(T0, 20), funding, 2)
+    assert out["funding"] == 0.0001 and out["circ_supply"] == 1000.0
+    # t 이전 통계가 하나도 없으면 가장 이른 저장값을 쓴다
+    early = ltf_futures("4h", T0 - H, [], _stats(T0, 20), [], 2)
+    assert early["circ_supply"] == 1000.0 and early["open_interest"] == [None, None] and early["funding"] is None

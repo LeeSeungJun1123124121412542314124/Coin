@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from .constants import BUCKET_OFFSET_MS, DAY_MS, HTF_OF, INTERVAL_MS
+from bisect import bisect_right
+
+from .constants import BUCKET_OFFSET_MS, DAY_MS, HOUR_MS, HTF_OF, INTERVAL_MS
 
 
 def group_bars(bars: list[dict], bucket_ms: int, offset_ms: int) -> list[dict]:
@@ -47,3 +49,37 @@ def htf_with_forming(ltf: str, candles: dict[str, list[dict]], t: int) -> list[d
     forming = [g for g in grouped if g["open_time"] + span > t]
     closed = candles["1w"] if htf == "1w" else [g for g in grouped if g["open_time"] + span <= t]
     return closed + forming
+
+
+def upto(rows: list[dict], key: str, limit: int) -> int:
+    """key 값이 limit 이하인 앞쪽 행의 개수(rows는 key 오름차순)."""
+    return bisect_right(rows, limit, key=lambda r: r[key])
+
+
+def ltf_futures(ltf: str, t: int, hourly: list[dict], stats: list[dict], funding: list[dict], n: int) -> dict:
+    """선물 자료를 t까지 마감된 마지막 n개 LTF 봉에 맞춘다(오래된 것부터).
+
+    delta = 2×체결 매수량 − 거래량(봉 안의 1시간 자료가 하나라도 없거나 체결 매수량이 NULL이면 None).
+    open_interest·long_short = 봉 마감 시각 이하의 마지막 통계 행 값(없으면 None).
+    circ_supply = t 이하의 마지막 유통량, 없으면 가장 이른 저장값. funding = t 이하의 마지막 펀딩비.
+    """
+    span = INTERVAL_MS[ltf]
+    closes = [t - (n - 1 - i) * span for i in range(n)]
+    by_hour = {r["open_time"]: r for r in hourly[max(0, upto(hourly, "open_time", closes[0] - span) - 1):upto(hourly, "open_time", t)]}
+    delta, oi, ls = [], [], []
+    for c in closes:
+        rows = [by_hour.get(c - span + k * HOUR_MS) for k in range(span // HOUR_MS)]
+        if any(r is None or r["taker_buy_volume"] is None for r in rows):
+            delta.append(None)
+        else:
+            delta.append(2 * sum(r["taker_buy_volume"] for r in rows) - sum(r["volume"] for r in rows))
+        i = upto(stats, "ts", c)
+        oi.append(stats[i - 1]["open_interest"] if i else None)
+        ls.append(stats[i - 1]["top_long_short_ratio"] if i else None)
+    i = upto(stats, "ts", t)
+    circ = next((stats[k]["circ_supply"] for k in range(i - 1, -1, -1) if stats[k]["circ_supply"] is not None), None)
+    if circ is None:
+        circ = next((r["circ_supply"] for r in stats if r["circ_supply"] is not None), None)
+    j = upto(funding, "funding_time", t)
+    return {"delta": delta, "open_interest": oi, "long_short": ls, "circ_supply": circ,
+            "funding": funding[j - 1]["rate"] if j else None}
