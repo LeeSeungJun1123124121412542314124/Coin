@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 from autosim_world import D, H, T0, seed_world, snapshot, use_db
 
@@ -400,3 +402,82 @@ def test_one_ruleset_failing_does_not_disturb_the_other_and_is_raised(world, mon
     monkeypatch.setattr(engine, "analyze", real)  # 고쳐지면 이어서 따라잡는다
     assert engine.run_autosim(now)["rulesets"][failing]["processed"] == 20
     assert engine.run_autosim(now)["rulesets"][healthy]["processed"] == 0
+
+
+# ---- 수집 잡 연결 (스펙 9절) ----
+
+def _runs_of(source: str) -> list[tuple]:
+    with get_db() as conn:
+        return [tuple(r) for r in conn.execute(
+            "SELECT status, reason FROM learning_collection_runs WHERE source=? ORDER BY id", (source,)).fetchall()]
+
+
+@pytest.fixture
+def jobs_stubbed(world, monkeypatch):
+    """수집 자체는 모의로 막고(네트워크 없음) 잡의 끝에서 엔진을 부르는지만 본다."""
+    from dashboard.backend.jobs import learning_collect as jobs
+
+    async def nothing(*a, **kw):
+        return None
+
+    monkeypatch.setattr(jobs, "_collect_candles", nothing)
+    monkeypatch.setattr(jobs, "_run_all", nothing)
+    monkeypatch.setattr(jobs, "collect_autosim_data", nothing)
+    return jobs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["collect_learning_daily", "collect_learning_4h", "collect_learning_1h", "retry_learning_daily"])
+async def test_each_job_ends_with_run_autosim_off_the_event_loop(jobs_stubbed, monkeypatch, name):
+    import threading
+    seen = []
+    monkeypatch.setattr(engine, "run_autosim", lambda now: seen.append(threading.current_thread()) or {"status": "ok"})
+    monkeypatch.setattr(jobs_stubbed, "_stale_sources", lambda: [])
+    await getattr(jobs_stubbed, name)()
+    assert len(seen) == 1 and seen[0] is not threading.main_thread()
+
+
+@pytest.mark.asyncio
+async def test_engine_exception_is_recorded_as_failed_and_does_not_break_spot_record(world, monkeypatch, caplog):
+    from dashboard.backend.jobs import learning_collect as jobs
+
+    async def nothing(*a, **kw):
+        return None
+
+    monkeypatch.setattr(jobs, "_collect_candles", nothing)
+    monkeypatch.setattr(jobs, "collect_autosim_data", nothing)
+    monkeypatch.setattr(engine, "run_autosim", lambda now: (_ for _ in ()).throw(ValueError("계산 실패")))
+    with caplog.at_level("ERROR"):
+        await jobs.collect_learning_1h()  # 예외가 잡 밖으로 나가지 않는다
+    assert _runs_of("autosim") == [("failed", "ValueError: 계산 실패")]
+    assert any("계산 실패" in (r.exc_text or "") for r in caplog.records)  # 스택트레이스가 로그에 남는다
+
+
+@pytest.mark.asyncio
+async def test_disabled_simulator_leaves_no_run_records(world, jobs_stubbed):
+    seed_world(enabled=False)
+    await jobs_stubbed.collect_learning_1h()
+    assert _runs_of("autosim") == []
+
+
+@pytest.mark.asyncio
+async def test_enabled_job_catches_up_and_records_ok(world, jobs_stubbed, monkeypatch):
+    seed_world()
+    _enable_at_t0()
+    monkeypatch.setattr(jobs_stubbed, "_utc_now", lambda: datetime.fromtimestamp((T0 + 5 * H + OFFSET) / 1000, tz=timezone.utc))
+    await jobs_stubbed.collect_learning_1h()
+    assert _runs_of("autosim") == [("ok", None)]
+    assert store.get_run(_live_id())["params"]["clock"] == T0 + 5 * H
+
+
+def test_second_caller_waits_for_the_first_instead_of_skipping(world):
+    import threading
+    seed_world(enabled=False)
+    out = []
+    with engine._run_lock:
+        t = threading.Thread(target=lambda: out.append(engine.run_autosim(T0)))
+        t.start()
+        t.join(0.3)
+        assert t.is_alive() and out == []  # 잠금이 잡혀 있는 동안 기다린다
+    t.join(5)
+    assert out == [{"status": "disabled"}]  # 건너뛴 "busy"가 아니라 실제로 실행됐다

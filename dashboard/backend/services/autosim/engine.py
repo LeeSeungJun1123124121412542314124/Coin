@@ -248,17 +248,16 @@ def _eligible_symbols() -> list[str]:
 
 
 def run_autosim(now_ms: int) -> dict:
-    """규칙(C.RULESETS)마다 저장된 시계 다음 시각부터 처리 가능한 마지막 T까지 따라잡는다. 한 프로세스에서 동시에 두 번 돌지 않는다.
+    """규칙(C.RULESETS)마다 저장된 시계 다음 시각부터 처리 가능한 마지막 T까지 따라잡는다. 한 프로세스에서 동시에 두 번 돌지 않는다:
+    같은 때 부르면 뒤의 호출은 건너뛰지 않고 앞의 실행이 끝난 뒤 이어서 돈다(방금 받은 봉의 분석이 한 시간 늦지 않게).
 
     규칙마다 실행 행·시계·자본·포지션이 따로라 한 규칙의 실패가 다른 규칙의 기록에 닿지 않는다. 실패한 규칙이 있어도
     나머지 규칙을 끝까지 돌린 뒤 첫 예외를 그대로 올린다(나머지 예외는 로그).
     반환: {"status", "rulesets": {규칙: {status, processed, clock, ...}}}. 규칙별 status: stale(다른 프로세스가 먼저 처리) |
-    stalled(자료 대기) | ok. 전체 status: disabled(꺼짐, rulesets 없음) | busy(다른 실행 중) | 규칙별 status 중 처음 ok가 아닌 것(모두 ok면 ok).
+    stalled(자료 대기) | ok. 전체 status: disabled(꺼짐, rulesets 없음) | 규칙별 status 중 처음 ok가 아닌 것(모두 ok면 ok).
     선물·펀딩 수집은 collect_autosim_data()가 하므로 여기서 하지 않는다.
     """
-    if not _run_lock.acquire(blocking=False):
-        return {"status": "busy"}
-    try:
+    with _run_lock:
         settings = get_settings()["autosim"]
         if not settings["enabled"]:
             for run in store.list_runs("live"):
@@ -275,8 +274,6 @@ def run_autosim(now_ms: int) -> dict:
         if errors:
             raise errors[0]
         return {"status": next((r["status"] for r in results.values() if r["status"] != "ok"), "ok"), "rulesets": results}
-    finally:
-        _run_lock.release()
 
 
 def _catch_up(now_ms: int, ruleset: str, settings: dict) -> dict:

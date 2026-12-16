@@ -11,6 +11,7 @@ import httpx
 from dashboard.backend.collectors import binance_futures, binance_spot
 from dashboard.backend.collectors import learning_onchain as onchain
 from dashboard.backend.db.connection import get_db
+from dashboard.backend.services.autosim import engine
 from dashboard.backend.services.learning_symbols import backfill_symbol, list_symbols
 from dashboard.backend.utils.alerting import notify_job_failure
 
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 SPOT_SOURCE = "binance-spot"
 SPOT_1H_SOURCE = "binance-spot-1h"
+AUTOSIM_RUN_SOURCE = "autosim"
 # 시뮬레이터 선물 수집: (소스명, binance_futures 함수명, 실행당 요청 상한)
 AUTOSIM_SOURCES = (
     ("binance-futures-1h", "collect_candles", binance_futures.CANDLE_MAX_REQUESTS_PER_RUN),
@@ -174,13 +176,32 @@ async def _run_all(runners: dict, is_retry: bool) -> None:
             logger.error("학습 수집 실패 기록 오류 (%s): %s", name, type(res).__name__)
 
 
+async def _run_autosim_job() -> None:
+    """수집 끝에서 시뮬레이터를 따라잡는다. 계산은 스레드에서 해 이벤트 루프를 막지 않는다.
+    꺼져 있으면 기록하지 않고, 엔진 예외는 수집 결과를 막지 않도록 실행 이력에 실패로 남긴다(스택트레이스는 로그)."""
+    try:
+        result = await asyncio.to_thread(engine.run_autosim, int(_utc_now().timestamp() * 1000))
+    except Exception as e:
+        logger.exception("시뮬레이터 실행 실패")
+        _record_run(AUTOSIM_RUN_SOURCE, "failed", f"{type(e).__name__}: {e}")
+        return
+    if result["status"] == "disabled":
+        return
+    if result["status"] == "stalled":
+        _record_run(AUTOSIM_RUN_SOURCE, "skipped", "수집 자료 대기")
+    else:
+        _record_run(AUTOSIM_RUN_SOURCE, "ok")
+
+
 async def collect_learning_daily() -> None:
     """1d 캔들과 온체인·거시 소스 전부를 서로 독립적으로 수집."""
     await _run_all(_source_runners(False), False)
+    await _run_autosim_job()
 
 
 async def collect_learning_4h() -> None:
     await _guarded(SPOT_SOURCE, lambda: _collect_candles(("4h",)), False)
+    await _run_autosim_job()
 
 
 async def collect_learning_1h() -> None:
@@ -191,6 +212,7 @@ async def collect_learning_1h() -> None:
     except Exception as e:
         _record_run(SPOT_1H_SOURCE, "failed", _reason(e))
     await collect_autosim_data()
+    await _run_autosim_job()
 
 
 async def _collect_autosim_source(source: str, func_name: str, max_requests: int) -> None:
@@ -250,3 +272,4 @@ async def retry_learning_daily() -> None:
     runners = _source_runners(True)
     targets = {s: runners[s] for s in _stale_sources() if s in runners}
     await _run_all(targets, True)
+    await _run_autosim_job()
