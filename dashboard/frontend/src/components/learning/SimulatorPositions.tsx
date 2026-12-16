@@ -81,7 +81,7 @@ function PositionTable({ rows, selected, onSelect }: {
             <th style={thStyle}>총점</th>
             <th style={{ ...thStyle, ...left }}>상태·판정</th>
             <th style={thStyle}>R (비용 후)</th>
-            <th style={thStyle}>손익 (USDT)</th>
+            <th style={thStyle}>{rows[0].status === 'open' ? '확정 손익, 평가 손익 제외 (USDT)' : '손익 (USDT)'}</th>
           </tr>
         </thead>
         <tbody>
@@ -220,7 +220,7 @@ function CostSummary({ p }: { p: AutosimPositionDetail['position'] }) {
   ]
   return (
     <div>
-      <div style={{ color: DIM, fontSize: '0.78rem', marginBottom: 6 }}>손익과 비용 (USDT)</div>
+      <div style={{ color: DIM, fontSize: '0.78rem', marginBottom: 6 }}>{p.status === 'open' ? '지금까지 확정된 손익과 비용, 평가 손익 제외 (USDT)' : '손익과 비용 (USDT)'}</div>
       <table style={TABLE}>
         <tbody>
           {rows.map(([k, v, color]) => (
