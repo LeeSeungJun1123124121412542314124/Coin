@@ -13,7 +13,7 @@ from .sizing import fee, funding_cash, gross_pnl, r_multiple
 
 
 def _event(kind: str, time: int, price: float, qty: float, fee_paid: float = 0.0, pnl: float = 0.0) -> dict:
-    return {"kind": kind, "time": time, "price": price, "qty": qty, "fee": fee_paid, "pnl": pnl}
+    return {"kind": kind, "ts": time, "price": price, "qty": qty, "fee": fee_paid, "pnl": pnl}
 
 
 def _liq(side: str, avg: float, leverage: int) -> float:

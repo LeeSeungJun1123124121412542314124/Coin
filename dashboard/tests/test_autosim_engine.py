@@ -55,6 +55,19 @@ def test_hourly_catch_up_and_repeat_give_same_positions(world):
     assert snapshot(_live_id()) == hourly
 
 
+def test_every_position_has_its_fill_events_stored(world):
+    seed_world()
+    _enable_at_t0()
+    engine.run_autosim(T0 + HOURS * H + OFFSET)
+    positions = store.list_positions(_live_id())
+    assert positions
+    for p in positions:
+        kinds = [e["kind"] for e in store.list_events(p["id"])]
+        assert kinds[0] == "entry_a", (p["id"], kinds)
+        if p["status"] == "closed":
+            assert {"stop", "breakeven", "liquidation", "expired", "tp1", "tp2"} & set(kinds), (p["id"], kinds)
+
+
 def test_skipped_hours_in_the_middle_catch_up_identically(world):
     seed_world()
     _enable_at_t0()
