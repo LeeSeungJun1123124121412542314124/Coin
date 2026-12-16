@@ -166,7 +166,24 @@ async def test_funding_paginates_resumes_and_respects_request_cap(state_db, monk
     r2 = await bf.collect_funding("BTCUSDT", NOW, max_requests=50)
     assert not r2["more"]
     assert [r["funding_time"] for r in store.get_funding("BTCUSDT", 0, 10**15)] == times
-    assert api.params(0)["startTime"] == "0"
+    assert api.params(0)["startTime"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_funding_first_request_does_not_use_start_time_zero(state_db, monkeypatch):
+    # WHY(외부제약): 바이낸스는 startTime=0을 "없음"으로 보고 가장 최근 행만 돌려준다 — 처음 받을 때는 0이 아닌 값으로 시작해야 전체 이력이 온다
+    monkeypatch.setattr(bf, "_FUNDING_LIMIT", 5)
+    times = [i * 8 * H + 2 for i in range(23)]
+    full = _funding_handler(times)
+
+    def binance_like(req: httpx.Request) -> httpx.Response:
+        if int(req.url.params["startTime"]) == 0:
+            return httpx.Response(200, json=full(httpx.Request("GET", "http://x", params={"startTime": str(times[-3]), "limit": "5"})).json())
+        return full(req)
+
+    Api(monkeypatch, binance_like)
+    await bf.collect_funding("BTCUSDT", NOW, max_requests=50)
+    assert [r["funding_time"] for r in store.get_funding("BTCUSDT", 0, 10**15)] == times
 
 
 def test_funding_limit_stays_above_200_so_cap_must_hold():

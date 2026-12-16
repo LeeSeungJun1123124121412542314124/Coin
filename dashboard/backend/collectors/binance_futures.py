@@ -121,7 +121,8 @@ async def collect_stats(symbol: str, now_ms: int, max_requests: int) -> dict:
 async def collect_funding(symbol: str, now_ms: int, max_requests: int) -> dict:
     """펀딩비 이력. 주기를 가정하지 않고 응답의 fundingTime 행을 그대로 저장한다."""
     last = store.last_time("funding", symbol)
-    cursor = 0 if last is None else last + 1
+    # WHY(외부제약): 바이낸스는 startTime=0을 "없음"으로 보고 가장 최근 500건만 돌려주므로 처음은 1부터 받는다
+    cursor = 1 if last is None else last + 1
     saved = requests = 0
     while True:
         if requests >= max_requests:
