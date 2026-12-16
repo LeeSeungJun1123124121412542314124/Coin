@@ -192,7 +192,7 @@ def _fake_analyze(side="LONG"):
     plan = {"side": side, "atr": 1.0, "entry_a": 100.0, "entry_b": None, "weight_a": 1.0, "weight_b": 0.0,
             "avg_entry": 100.0, "stop": 97.0, "risk": 3.0, "tp1": 106.0, "tp2": None, "risk_free": 103.0, "rr": 2.0}
 
-    def fake(interval, t, candles, futures, force_side=None):
+    def fake(interval, t, candles, futures, force_side=None, ctx=None):
         return {"interval": interval, "bar_open_time": t - C.INTERVAL_MS[interval], "t": t, "ruleset": "x",
                 "perspectives": None, "scores": None, "wavg": None, "pull": None, "total": None,
                 "side": side, "plan": plan, "skip_reason": None}
