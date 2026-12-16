@@ -57,16 +57,16 @@ def create_run(kind: str, params: dict | None = None) -> int:
         return cur.lastrowid
 
 
-def get_live_run_id() -> int:
-    """자동 실행 run은 고정 1행. 없으면 만든다."""
+def get_live_run_id(ruleset: str) -> int:
+    """자동 실행 run은 규칙(ruleset)마다 1행. 없으면 만든다."""
     with get_db() as conn:
-        row = conn.execute("SELECT id FROM autosim_runs WHERE kind='live' ORDER BY id LIMIT 1").fetchone()
-        if row:
-            return row[0]
+        for run_id, raw in conn.execute("SELECT id, params FROM autosim_runs WHERE kind='live' ORDER BY id").fetchall():
+            if raw and json.loads(raw).get("ruleset") == ruleset:
+                return run_id
         now = _now()
         return conn.execute(
-            "INSERT INTO autosim_runs (kind, status, created_at, updated_at) VALUES ('live', 'running', ?, ?)",
-            (now, now),
+            "INSERT INTO autosim_runs (kind, params, status, created_at, updated_at) VALUES ('live', ?, 'running', ?, ?)",
+            (json.dumps({"ruleset": ruleset}), now, now),
         ).lastrowid
 
 

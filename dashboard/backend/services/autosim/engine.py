@@ -185,12 +185,13 @@ def _analysis_row(res: dict, symbol: str, plan: dict | None, skip: str | None) -
 
 def process_hour(t: int, datas: dict[str, SymbolData], symbols: list[str], book: Book, settings: dict,
                  analyze_after: dict[str, int], force_side: str | None = None,
-                 shared: dict | None = None) -> tuple[list, list]:
+                 shared: dict | None = None, ruleset: str = C.DEFAULT_RULESET) -> tuple[list, list]:
     """시각 t 하나를 처리해 장부를 갱신하고 변경 목록을 돌려준다.
 
     symbols: 이 T에 분석할 종목(자료가 모인 것). 추적은 열린 포지션 전부(그 종목의 1시간봉이 있으면).
     analyze_after: 봉별로 T가 이 값보다 클 때만 분석. force_side: 점수 대신 방향 고정(기준선).
     shared: 같은 T에 설정만 다른 반복(과거 검증의 세 가지)이 분석 계산을 나눠 쓰게 하는, T마다 새로 만든 dict.
+    ruleset: 매매 계획 규칙(1.0·1.1).
     반환: (새 분석 [(분석 행, 새 포지션 rec 또는 None, 사건)], 갱신 [(rec, 새 사건)]).
     """
     updates: list[tuple[dict, list[dict]]] = []
@@ -218,7 +219,7 @@ def process_hour(t: int, datas: dict[str, SymbolData], symbols: list[str], book:
                 continue
             candles, futures = _as_of(d, t)
             ctx = None if shared is None else shared.setdefault((symbol, interval), {})
-            res = analyze(interval, t, candles, futures, force_side, ctx)
+            res = analyze(interval, t, candles, futures, force_side, ctx, ruleset)
             plan, skip, rec, events = res["plan"], res["skip_reason"], None, []
             if plan is not None:
                 if book.has_open(symbol, interval):
@@ -247,28 +248,39 @@ def _eligible_symbols() -> list[str]:
 
 
 def run_autosim(now_ms: int) -> dict:
-    """저장된 시계 다음 시각부터 처리 가능한 마지막 T까지 따라잡는다. 한 프로세스에서 동시에 두 번 돌지 않는다.
+    """규칙(C.RULESETS)마다 저장된 시계 다음 시각부터 처리 가능한 마지막 T까지 따라잡는다. 한 프로세스에서 동시에 두 번 돌지 않는다.
 
-    반환 status: disabled(꺼짐) | busy(다른 실행 중) | stale(다른 프로세스가 먼저 처리) | stalled(자료 대기) | ok.
+    규칙마다 실행 행·시계·자본·포지션이 따로라 한 규칙의 실패가 다른 규칙의 기록에 닿지 않는다. 실패한 규칙이 있어도
+    나머지 규칙을 끝까지 돌린 뒤 첫 예외를 그대로 올린다(나머지 예외는 로그).
+    반환: {"status", "rulesets": {규칙: {status, processed, clock, ...}}}. 규칙별 status: stale(다른 프로세스가 먼저 처리) |
+    stalled(자료 대기) | ok. 전체 status: disabled(꺼짐, rulesets 없음) | busy(다른 실행 중) | 규칙별 status 중 처음 ok가 아닌 것(모두 ok면 ok).
     선물·펀딩 수집은 collect_autosim_data()가 하므로 여기서 하지 않는다.
     """
     if not _run_lock.acquire(blocking=False):
         return {"status": "busy"}
     try:
-        return _catch_up(now_ms)
+        settings = get_settings()["autosim"]
+        if not settings["enabled"]:
+            for run in store.list_runs("live"):
+                if (run["params"] or {}).get("active"):
+                    store.patch_run_params(run["id"], {"active": False})  # 다시 켤 때 analyze_from을 새로 잡기 위해
+            return {"status": "disabled"}
+        results, errors = {}, []
+        for ruleset in C.RULESETS:
+            try:
+                results[ruleset] = _catch_up(now_ms, ruleset, settings)
+            except Exception as e:
+                logger.exception("autosim: 규칙 %s 실패", ruleset)
+                errors.append(e)
+        if errors:
+            raise errors[0]
+        return {"status": next((r["status"] for r in results.values() if r["status"] != "ok"), "ok"), "rulesets": results}
     finally:
         _run_lock.release()
 
 
-def _catch_up(now_ms: int) -> dict:
-    settings = get_settings()["autosim"]
-    if not settings["enabled"]:
-        live = store.list_runs("live")
-        if live and (live[0]["params"] or {}).get("active"):
-            store.patch_run_params(live[0]["id"], {"active": False})  # 다시 켤 때 analyze_from을 새로 잡기 위해
-        return {"status": "disabled"}
-
-    run_id = store.get_live_run_id()
+def _catch_up(now_ms: int, ruleset: str, settings: dict) -> dict:
+    run_id = store.get_live_run_id(ruleset)
     params = store.get_run(run_id)["params"] or {}
     if not params.get("active"):
         patch = {"active": True, "analyze_from": now_ms}
@@ -312,7 +324,8 @@ def _catch_up(now_ms: int) -> dict:
             book.realized += rec["state"]["pnl_net"]
             closed.append((rec, events))
         untracked = []
-        new, updates = process_hour(t, datas, [s for s in eligible if s in ready], book, settings, analyze_after)
+        new, updates = process_hour(t, datas, [s for s in eligible if s in ready], book, settings, analyze_after,
+                                    ruleset=ruleset)
         updates = closed + updates
         ids = store.commit_hour(
             run_id, t,

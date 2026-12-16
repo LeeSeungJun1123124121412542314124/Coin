@@ -56,8 +56,15 @@ def test_tables_created_without_sim_prefix(state_db) -> None:
 
 
 def test_live_run_is_single_row(state_db) -> None:
-    assert store.get_live_run_id() == store.get_live_run_id()
-    assert store.get_run(store.get_live_run_id())["kind"] == "live"
+    assert store.get_live_run_id("1.0") == store.get_live_run_id("1.0")
+    assert store.get_run(store.get_live_run_id("1.0"))["kind"] == "live"
+
+
+def test_live_run_is_one_row_per_ruleset(state_db) -> None:
+    ids = {rs: store.get_live_run_id(rs) for rs in ("1.0", "1.1")}
+    assert len(set(ids.values())) == 2
+    assert ids == {rs: store.get_live_run_id(rs) for rs in ("1.0", "1.1")}
+    assert all(store.get_run(i)["params"]["ruleset"] == rs for rs, i in ids.items())
 
 
 def test_run_create_and_update(state_db) -> None:
@@ -68,7 +75,7 @@ def test_run_create_and_update(state_db) -> None:
 
 
 def test_save_analysis_with_position_atomic_and_idempotent(state_db) -> None:
-    rid = store.get_live_run_id()
+    rid = store.get_live_run_id("1.0")
     first = store.save_analysis(_analysis(rid), _position(), [_event()])
     assert first["created"] and first["position_id"]
     again = store.save_analysis(_analysis(rid), _position(), [_event()])
@@ -80,14 +87,14 @@ def test_save_analysis_with_position_atomic_and_idempotent(state_db) -> None:
 
 
 def test_failed_position_write_rolls_back_analysis(state_db) -> None:
-    rid = store.get_live_run_id()
+    rid = store.get_live_run_id("1.0")
     with pytest.raises(Exception):
         store.save_analysis(_analysis(rid), _position(side="BAD"), [_event()])
     assert store.get_analysis(rid, "BTCUSDT", "1h", 1000) is None
 
 
 def test_analysis_without_position(state_db) -> None:
-    rid = store.get_live_run_id()
+    rid = store.get_live_run_id("1.0")
     res = store.save_analysis(_analysis(rid, side="NEUTRAL", skip_reason="low_rr"), None, [])
     assert res["position_id"] is None
     assert store.last_analyzed_bar(rid, "BTCUSDT", "1h") == 1000
@@ -95,7 +102,7 @@ def test_analysis_without_position(state_db) -> None:
 
 
 def test_position_state_roundtrip_and_update(state_db) -> None:
-    rid = store.get_live_run_id()
+    rid = store.get_live_run_id("1.0")
     pid = store.save_analysis(_analysis(rid), _position(), [_event()])["position_id"]
     p = store.get_position(pid)
     assert p["state"] == {"b_filled": False, "sl": 90.0} and p["flags"] == []
@@ -111,7 +118,7 @@ def test_position_state_roundtrip_and_update(state_db) -> None:
 
 
 def test_list_analyses_filters_and_limit(state_db) -> None:
-    rid = store.get_live_run_id()
+    rid = store.get_live_run_id("1.0")
     for bar in (1000, 2000, 3000):
         store.save_analysis(_analysis(rid, bar), None, [])
     store.save_analysis(_analysis(rid, 1000, symbol="ETHUSDT"), None, [])

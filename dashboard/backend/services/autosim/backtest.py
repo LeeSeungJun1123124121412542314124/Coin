@@ -35,7 +35,10 @@ def _resolve(params: dict) -> dict:
     ranges = params.get("ranges", DEFAULT_RANGES_MS)
     if not ranges or set(ranges) - set(INTERVALS):
         raise ValueError(f"ranges의 봉은 {INTERVALS} 중 하나여야 합니다")
-    return {"symbols": symbols, "end_ms": floor_hour(params.get("end_ms") or int(time.time() * 1000)), "ranges": ranges,
+    ruleset = params.get("ruleset", C.DEFAULT_RULESET)
+    if ruleset not in C.RULESETS:
+        raise ValueError(f"ruleset은 {C.RULESETS} 중 하나여야 합니다")
+    return {"symbols": symbols, "ruleset": ruleset, "end_ms": floor_hour(params.get("end_ms") or int(time.time() * 1000)), "ranges": ranges,
             "settings": params.get("settings") or get_settings()["autosim"]}
 
 
@@ -68,7 +71,7 @@ def _run_all(datas: dict, p: dict, first_t: int, analyze_after: dict, on_hour) -
         ready = [s for s, d in datas.items() if data_ready(d, t, None)]
         shared: dict = {}
         for name, side in VARIANTS:
-            new, _ = process_hour(t, datas, ready, books[name], p["settings"], analyze_after, side, shared)
+            new, _ = process_hour(t, datas, ready, books[name], p["settings"], analyze_after, side, shared, p["ruleset"])
             opened[name] += [(row, rec) for row, rec, _ in new if rec is not None]
             on_hour()
     return opened
@@ -95,7 +98,7 @@ def _execute(run_id: int, p: dict) -> dict:
 
     variant_runs = {}
     for name, _ in VARIANTS[1:]:
-        variant_runs[name] = store.create_run("backtest", {"variant": name, "parent": run_id})
+        variant_runs[name] = store.create_run("backtest", {"variant": name, "parent": run_id, "ruleset": p["ruleset"]})
     for name, rid in ((n, r) for n, r in [("signal", run_id), *variant_runs.items()]):
         store.save_run_results(rid, [(row, position_row(rec), rec["events"]) for row, rec in results[name]])
         if rid != run_id:
@@ -126,7 +129,7 @@ def _create(params: dict) -> tuple[int, dict]:
 
 
 def run_backtest(params: dict) -> int:
-    """동기 실행. params: symbols, end_ms(기본 지금), ranges(봉 → 기간 ms 또는 None=전체), settings(기본 학습 설정). run id를 돌려준다."""
+    """동기 실행. params: symbols, ruleset(기본 1.0, 기준선도 같은 규칙), end_ms(기본 지금), ranges(봉 → 기간 ms 또는 None=전체), settings(기본 학습 설정). run id를 돌려준다."""
     run_id, p = _create(params)
     _guarded(run_id, p)
     return run_id

@@ -38,17 +38,35 @@ def _count(table: str, where: str = "1=1") -> int:
         return conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}").fetchone()[0]
 
 
-def test_backtest_gives_same_positions_and_events_as_live_run(world):
+@pytest.mark.parametrize("ruleset", C.RULESETS)
+def test_backtest_gives_same_positions_and_events_as_live_run(world, ruleset):
     seed_world()
     engine.run_autosim(T0 + 30 * 60_000)
     engine.run_autosim(T0 + HOURS * H + 600_000)
-    live = snapshot(store.get_live_run_id())
+    live = snapshot(store.get_live_run_id(ruleset))
     assert len(live["positions"]) >= 3
 
     world("backtest")
     seed_world()
-    run_id = backtest.run_backtest(_params())
+    run_id = backtest.run_backtest(_params(ruleset=ruleset))
     assert snapshot(run_id) == live
+    assert store.get_run(run_id)["params"]["ruleset"] == ruleset
+    assert {a["ruleset"] for a in store.list_analyses(run_id, limit=5000)} == {ruleset}
+
+
+def test_backtest_defaults_to_ruleset_1_0_and_baselines_use_the_same_ruleset(world):
+    seed_world()
+    default_run = backtest.run_backtest(_params())
+    assert store.get_run(default_run)["params"]["ruleset"] == "1.0"
+    run_11 = backtest.run_backtest(_params(ruleset="1.1"))
+    assert snapshot(default_run) != snapshot(run_11)
+    for rid in store.get_run(run_11)["summary"]["variant_runs"].values():
+        assert store.get_run(rid)["params"]["ruleset"] == "1.1"
+        assert {a["ruleset"] for a in store.list_analyses(rid, limit=5000)} == {"1.1"}
+    for rid in store.get_run(default_run)["summary"]["variant_runs"].values():
+        assert store.get_run(rid)["params"]["ruleset"] == "1.0"
+    with pytest.raises(ValueError):
+        backtest.run_backtest(_params(ruleset="2.0"))
 
 
 def test_analyses_saved_only_for_opened_positions_and_baselines_have_own_runs(world):
@@ -74,14 +92,14 @@ def test_every_evaluation_sees_only_data_closed_by_t(world, monkeypatch):
     seed_world()
     real, calls = engine.analyze, {"n": 0}
 
-    def checked(interval, t, candles, futures, force_side=None, ctx=None):
+    def checked(interval, t, candles, futures, force_side=None, ctx=None, ruleset="1.0"):
         calls["n"] += 1
         for iv, bars in candles.items():
             assert not bars or bars[-1]["open_time"] + C.INTERVAL_MS[iv] <= t
         assert all(r["open_time"] + H <= t for r in futures["candles"])
         assert all(r["ts"] <= t for r in futures["stats"])
         assert all(r["funding_time"] <= t for r in futures["funding"])
-        return real(interval, t, candles, futures, force_side, ctx)
+        return real(interval, t, candles, futures, force_side, ctx, ruleset)
 
     monkeypatch.setattr(engine, "analyze", checked)
     backtest.run_backtest(_params())
