@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from dashboard.backend.collectors import binance_spot
+from dashboard.backend.collectors import binance_futures, binance_spot
 from dashboard.backend.collectors import learning_onchain as onchain
 from dashboard.backend.db.connection import get_db
 from dashboard.backend.services.learning_symbols import backfill_symbol, list_symbols
@@ -18,6 +18,12 @@ logger = logging.getLogger(__name__)
 
 SPOT_SOURCE = "binance-spot"
 SPOT_1H_SOURCE = "binance-spot-1h"
+# 시뮬레이터 선물 수집: (소스명, binance_futures 함수명, 실행당 요청 상한)
+AUTOSIM_SOURCES = (
+    ("binance-futures-1h", "collect_candles", binance_futures.CANDLE_MAX_REQUESTS_PER_RUN),
+    ("binance-futures-stats", "collect_stats", binance_futures.STATS_MAX_REQUESTS_PER_RUN),
+    ("binance-funding", "collect_funding", binance_futures.FUNDING_MAX_REQUESTS_PER_RUN),
+)
 
 
 def _utc_now() -> datetime:
@@ -184,6 +190,40 @@ async def collect_learning_1h() -> None:
         await _collect_candles(("1h", "1w", "1M"), source=SPOT_1H_SOURCE, alert=False)
     except Exception as e:
         _record_run(SPOT_1H_SOURCE, "failed", _reason(e))
+    await collect_autosim_data()
+
+
+async def _collect_autosim_source(source: str, func_name: str, max_requests: int) -> None:
+    """선물 소스 하나: 종목별로 요청 상한을 나눠 쓰며 수집. 429·418 등 오류는 그 소스를 즉시 멈추고
+    실패로 기록만 한다(알림·재시도 없음)."""
+    try:
+        collect = getattr(binance_futures, func_name)
+        now_ms = int(_utc_now().timestamp() * 1000)
+        left, targets, no_futures = max_requests, 0, 0
+        for item in list_symbols():
+            if left <= 0:
+                break
+            sym = item["symbol"]
+            try:
+                res = await collect(sym, now_ms, left)
+            except Exception as e:
+                _record_run(source, "failed", f"{sym}: {_reason(e)}")
+                return
+            left -= res["requests"]
+            targets += 1
+            no_futures += res["no_futures"]
+        if targets == no_futures:
+            _record_run(source, "skipped", "선물 없는 종목이거나 추적 종목 없음")
+        else:
+            _record_run(source, "ok")
+    except Exception as e:
+        _record_run(source, "failed", _reason(e))
+
+
+async def collect_autosim_data() -> None:
+    """시뮬레이터용 선물 캔들·통계·펀딩 수집. 시뮬레이터 enabled와 무관하게 항상 돌고, 소스끼리 격리된다."""
+    for source, func_name, max_requests in AUTOSIM_SOURCES:
+        await _collect_autosim_source(source, func_name, max_requests)
 
 
 def _stale_sources() -> list[str]:

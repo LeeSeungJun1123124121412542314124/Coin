@@ -25,6 +25,15 @@ def state_db(tmp_path, monkeypatch):
         connection._conn = None
 
 
+@pytest.fixture(autouse=True)
+def no_autosim_collect(monkeypatch):
+    """1h 잡 끝의 시뮬레이터 선물 수집이 실제 네트워크로 가지 않게 한다(별도 테스트: test_autosim_collect_job.py)."""
+    async def noop():
+        return None
+
+    monkeypatch.setattr(jobs, "collect_autosim_data", noop)
+
+
 @pytest.fixture
 def sent(monkeypatch):
     calls: list[tuple[str, str]] = []
